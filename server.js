@@ -22,8 +22,8 @@ app.use(cors({
 app.use(express.json());
 app.use(morgan('dev'));
 
-// Health check endpoint (exempt from auth, essential for Render/Uptime pings)
-app.get('/health', (req, res) => {
+// Root and Health check endpoints (exempt from auth, essential for Render/Uptime/Cron pings)
+app.get(['/', '/health'], (req, res) => {
   res.status(200).json({
     status: 'healthy',
     service: 'TornTreasury Backend',
