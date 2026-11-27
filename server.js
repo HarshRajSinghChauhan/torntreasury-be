@@ -1,0 +1,76 @@
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
+const env = require('./src/config/env');
+const authMiddleware = require('./src/middlewares/auth');
+const errorHandler = require('./src/middlewares/errorHandler');
+const apiRoutes = require('./src/routes');
+const syncService = require('./src/services/sync.service');
+
+const app = express();
+
+// Security and utility middlewares
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: "cross-origin" }
+}));
+app.use(cors({
+  origin: '*', // Allows access from Next.js local and deployed Vercel frontend
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-secret']
+}));
+app.use(express.json());
+app.use(morgan('dev'));
+
+// Health check endpoint (exempt from auth, essential for Render/Uptime pings)
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'healthy',
+    service: 'TornTreasury Backend',
+    timestamp: Math.floor(Date.now() / 1000)
+  });
+});
+
+// Protected API routes
+app.use('/api', authMiddleware, apiRoutes);
+
+// 404 handler for unknown routes
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    error: `Route not found: ${req.method} ${req.originalUrl}`
+  });
+});
+
+// Centralized error handler
+app.use(errorHandler);
+
+const PORT = env.PORT;
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, () => {
+    console.log(`===============================================`);
+    console.log(`🚀 TornTreasury Backend running on port ${PORT}`);
+    console.log(`🔒 Authentication: x-api-secret enforced`);
+    console.log(`📡 Healthcheck: http://localhost:${PORT}/health`);
+
+    // Automatic background sync scheduler (runs every 15 minutes by default)
+    if (env.AUTO_SYNC_MINUTES > 0) {
+      const intervalMs = env.AUTO_SYNC_MINUTES * 60 * 1000;
+      console.log(`⏱️ Auto-Sync: Active (pulls Torn City data every ${env.AUTO_SYNC_MINUTES} mins)`);
+      setInterval(async () => {
+        try {
+          console.log(`⏰ [Auto-Sync] Triggering scheduled ${env.AUTO_SYNC_MINUTES}-minute sync...`);
+          await syncService.syncAll();
+        } catch (err) {
+          console.error('❌ [Auto-Sync] Error during background sync:', err.message);
+        }
+      }, intervalMs);
+    } else {
+      console.log(`⏱️ Auto-Sync: Disabled (manual and external cron sync only)`);
+    }
+
+    console.log(`===============================================`);
+  });
+}
+
+module.exports = app;
