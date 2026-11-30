@@ -17,7 +17,9 @@ class SyncService {
     console.log('🔄 Initiating TornTreasury full synchronization...');
     const now = Math.floor(Date.now() / 1000);
 
-    const apiResult = await tornApiService.fetchUserData();
+    // Retrieve the most recent log timestamp in the DB to avoid any dropped logs
+    const lastRegisteredTimestamp = await logsRepo.getLatestLogTimestamp();
+    const apiResult = await tornApiService.fetchUserData(lastRegisteredTimestamp);
 
     if (apiResult.isMock || !apiResult.data) {
       const latest = await wealthRepo.getLatestSnapshot();
