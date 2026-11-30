@@ -4,6 +4,7 @@ const bankRepo = require('../repositories/bank.repository');
 const muggingsRepo = require('../repositories/muggings.repository');
 const logsRepo = require('../repositories/logs.repository');
 const vaultRepo = require('../repositories/vault.repository');
+const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 
 // Common item ID to names in Torn City
@@ -64,6 +65,7 @@ class SyncService {
       logs_processed: 0,
       muggings_added: 0,
       vault_logs_added: 0,
+      cayman_logs_added: 0,
       inventory_updated: 0
     };
 
@@ -72,6 +74,7 @@ class SyncService {
     const archivedLogsToInsert = [];
     const muggingsToInsert = [];
     const vaultLogsToInsert = [];
+    const caymanLogsToInsert = [];
 
     for (const [logId, entry] of Object.entries(rawLogs)) {
       stats.logs_processed++;
@@ -184,6 +187,33 @@ class SyncService {
           });
         }
       }
+
+      // Check for Cayman Offshore Bank deposits & withdrawals (Log 6010 / 6011)
+      if (logCode === 6010 || titleLower.includes('offshore bank deposit')) {
+        const amount = parseFloat(entry.data?.deposited || entry.data?.money_deposited || entry.data?.amount || entry.data?.money || 0);
+        const balanceAfter = entry.data?.balance !== undefined ? parseFloat(entry.data.balance) : null;
+        if (amount > 0) {
+          caymanLogsToInsert.push({
+            log_id: `cayman_${logId}`,
+            timestamp: entry.timestamp,
+            action_type: 'deposit',
+            amount,
+            balance_after: balanceAfter
+          });
+        }
+      } else if (logCode === 6011 || titleLower.includes('offshore bank withdraw')) {
+        const amount = parseFloat(entry.data?.withdrawn || entry.data?.money_withdrawn || entry.data?.amount || entry.data?.money || 0);
+        const balanceAfter = entry.data?.balance !== undefined ? parseFloat(entry.data.balance) : null;
+        if (amount > 0) {
+          caymanLogsToInsert.push({
+            log_id: `cayman_${logId}`,
+            timestamp: entry.timestamp,
+            action_type: 'withdrawal',
+            amount,
+            balance_after: balanceAfter
+          });
+        }
+      }
     }
 
     if (archivedLogsToInsert.length > 0) {
@@ -194,6 +224,9 @@ class SyncService {
     }
     if (vaultLogsToInsert.length > 0) {
       stats.vault_logs_added = await vaultRepo.insertVaultLogsBatch(vaultLogsToInsert);
+    }
+    if (caymanLogsToInsert.length > 0) {
+      stats.cayman_logs_added = await caymanRepo.insertCaymanLogsBatch(caymanLogsToInsert);
     }
 
     // Idempotently recalculate and sync inventory from deduplicated archived logs

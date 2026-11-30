@@ -1,0 +1,116 @@
+const db = require('../config/db');
+
+async function getCaymanLogs({ limit = 50 } = {}) {
+  const result = await db.query(
+    `SELECT * FROM cayman_logs ORDER BY timestamp DESC, id DESC LIMIT $1`,
+    [limit]
+  );
+  return result.rows;
+}
+
+async function getCaymanSummary() {
+  const totals = await db.query(`
+    SELECT
+      COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
+      COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
+    FROM cayman_logs
+  `);
+
+  const totalDeposited = parseFloat(totals.rows[0].total_deposited);
+  const totalWithdrawn = parseFloat(totals.rows[0].total_withdrawn);
+
+  const snapshotRes = await db.query(
+    `SELECT cayman_bank FROM asset_snapshots ORDER BY timestamp DESC, id DESC LIMIT 1`
+  );
+  const latestLogRes = await db.query(
+    `SELECT balance_after FROM cayman_logs WHERE balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1`
+  );
+
+  let currentBalance = totalDeposited - totalWithdrawn;
+  if (snapshotRes.rows.length > 0 && snapshotRes.rows[0].cayman_bank !== null) {
+    currentBalance = parseFloat(snapshotRes.rows[0].cayman_bank);
+  } else if (latestLogRes.rows.length > 0) {
+    currentBalance = parseFloat(latestLogRes.rows[0].balance_after);
+  }
+
+  return {
+    current_balance: currentBalance,
+    total_deposited: totalDeposited,
+    total_withdrawn: totalWithdrawn,
+    net_cayman_flow: totalDeposited - totalWithdrawn
+  };
+}
+
+async function insertCaymanLogsBatch(logsList) {
+  if (!logsList || logsList.length === 0) return 0;
+  let insertedCount = 0;
+
+  for (const entry of logsList) {
+    const res = await db.query(
+      `INSERT INTO cayman_logs (log_id, timestamp, action_type, amount, balance_after)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (log_id) DO NOTHING`,
+      [
+        entry.log_id,
+        entry.timestamp,
+        entry.action_type,
+        entry.amount,
+        entry.balance_after !== undefined ? entry.balance_after : null
+      ]
+    );
+    if (res.rowCount > 0) insertedCount++;
+  }
+
+  return insertedCount;
+}
+
+async function backfillFromArchivedLogs() {
+  const res = await db.query(`
+    SELECT log_id, timestamp, log_code, title, data_payload
+    FROM archived_logs
+    WHERE log_code IN (6010, 6011)
+       OR LOWER(title) LIKE '%offshore bank%'
+    ORDER BY timestamp ASC
+  `);
+
+  const toInsert = [];
+  for (const row of res.rows) {
+    const logCode = parseInt(row.log_code, 10);
+    const titleLower = (row.title || '').toLowerCase();
+    const payload = row.data_payload || {};
+    const balanceAfter = payload.balance !== undefined ? parseFloat(payload.balance) : null;
+
+    if (logCode === 6010 || titleLower.includes('deposit')) {
+      const amount = parseFloat(payload.deposited || payload.money_deposited || payload.amount || payload.money || 0);
+      if (amount > 0) {
+        toInsert.push({
+          log_id: `cayman_${row.log_id}`,
+          timestamp: row.timestamp,
+          action_type: 'deposit',
+          amount,
+          balance_after: balanceAfter
+        });
+      }
+    } else if (logCode === 6011 || titleLower.includes('withdraw')) {
+      const amount = parseFloat(payload.withdrawn || payload.money_withdrawn || payload.amount || payload.money || 0);
+      if (amount > 0) {
+        toInsert.push({
+          log_id: `cayman_${row.log_id}`,
+          timestamp: row.timestamp,
+          action_type: 'withdrawal',
+          amount,
+          balance_after: balanceAfter
+        });
+      }
+    }
+  }
+
+  return await insertCaymanLogsBatch(toInsert);
+}
+
+module.exports = {
+  getCaymanLogs,
+  getCaymanSummary,
+  insertCaymanLogsBatch,
+  backfillFromArchivedLogs
+};

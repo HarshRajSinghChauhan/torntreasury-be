@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS inventory_items (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT unique_item_name UNIQUE (item_name)
 );
+
+-- 7. Cayman Offshore Bank Transactions
+CREATE TABLE IF NOT EXISTS cayman_logs (
+    id SERIAL PRIMARY KEY,
+    log_id VARCHAR(64) UNIQUE NOT NULL,
+    timestamp BIGINT NOT NULL,
+    action_type VARCHAR(20) NOT NULL, -- 'deposit' | 'withdrawal'
+    amount NUMERIC(16, 2) NOT NULL,
+    balance_after NUMERIC(16, 2),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cayman_logs_timestamp ON cayman_logs(timestamp DESC);
 `;
 
 async function runMigration() {
