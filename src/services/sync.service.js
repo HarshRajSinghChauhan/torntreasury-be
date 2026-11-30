@@ -7,27 +7,7 @@ const vaultRepo = require('../repositories/vault.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 
 // Common item ID to names in Torn City
-const TORN_ITEM_NAMES = {
-  180: { name: 'Beer', country: 'Torn City' },
-  206: { name: 'Xanax', country: 'South Africa' },
-  258: { name: 'Chamois Plushie', country: 'Switzerland' },
-  260: { name: 'Jaguar Plushie', country: 'Mexico' },
-  261: { name: 'Kitsune Plushie', country: 'Japan' },
-  263: { name: 'Monkey Plushie', country: 'Argentina' },
-  264: { name: 'Red Fox Plushie', country: 'United Kingdom' },
-  266: { name: 'Nessie Plushie', country: 'United Kingdom' },
-  268: { name: 'Heather', country: 'United Kingdom' },
-  269: { name: 'African Violet', country: 'South Africa' },
-  271: { name: 'Cherry Blossom', country: 'Japan' },
-  272: { name: 'Peony', country: 'China' },
-  273: { name: 'Ceibo Flower', country: 'Argentina' },
-  274: { name: 'Edelweiss', country: 'Switzerland' },
-  281: { name: 'Wolverine Plushie', country: 'Canada' },
-  282: { name: 'Stingray Plushie', country: 'Cayman Islands' },
-  384: { name: 'Camel Plushie', country: 'United Arab Emirates' },
-  385: { name: 'Panda Plushie', country: 'China' },
-  618: { name: 'Tribulus Omanense', country: 'United Arab Emirates' }
-};
+const TORN_ITEM_NAMES = inventoryRepo.TORN_ITEM_NAMES;
 
 class SyncService {
   /**
@@ -181,55 +161,6 @@ class SyncService {
           });
         }
       }
-
-      // Check for Item purchases abroad (COGS Buy)
-      if (titleLower.includes('abroad buy') || titleLower.includes('shop buy')) {
-        const itemId = entry.data?.item || 0;
-        const qty = parseInt(entry.data?.quantity || 0, 10);
-        const costTotal = parseFloat(entry.data?.cost_total || (entry.data?.cost_each ? entry.data.cost_each * qty : 0));
-        const itemInfo = TORN_ITEM_NAMES[itemId] || { name: `Item #${itemId}`, country: 'Overseas' };
-
-        if (qty > 0 && costTotal > 0) {
-          await inventoryRepo.upsertInventoryItem({
-            item_id: itemId,
-            item_name: itemInfo.name,
-            country: itemInfo.country,
-            qty_bought: qty,
-            total_buy_cost: costTotal,
-            qty_sold: 0,
-            total_revenue: 0,
-            fees_paid: 0
-          });
-          stats.inventory_updated++;
-        }
-      }
-
-      // Check for Item Market / Bazaar sells (COGS Sell)
-      if (titleLower.includes('market sell') || titleLower.includes('bazaar sell')) {
-        const items = entry.data?.items || [];
-        const costTotal = parseFloat(entry.data?.cost_total || 0);
-        const fee = parseFloat(entry.data?.fee || 0);
-
-        for (const it of items) {
-          const itemId = it.id || 0;
-          const qty = parseInt(it.qty || 0, 10);
-          const itemInfo = TORN_ITEM_NAMES[itemId] || { name: `Item #${itemId}`, country: 'Overseas' };
-
-          if (qty > 0 && costTotal > 0) {
-            await inventoryRepo.upsertInventoryItem({
-              item_id: itemId,
-              item_name: itemInfo.name,
-              country: itemInfo.country,
-              qty_bought: 0,
-              total_buy_cost: 0,
-              qty_sold: qty,
-              total_revenue: costTotal,
-              fees_paid: fee
-            });
-            stats.inventory_updated++;
-          }
-        }
-      }
     }
 
     if (archivedLogsToInsert.length > 0) {
@@ -240,6 +171,13 @@ class SyncService {
     }
     if (vaultLogsToInsert.length > 0) {
       stats.vault_logs_added = await vaultRepo.insertVaultLogsBatch(vaultLogsToInsert);
+    }
+
+    // Idempotently recalculate and sync inventory from deduplicated archived logs
+    try {
+      stats.inventory_updated = await inventoryRepo.rebuildInventoryFromArchivedLogs();
+    } catch (invErr) {
+      console.error('Failed to rebuild inventory ledger from archived logs:', invErr);
     }
 
     // Now get the current faction vault balance (accounting for personal tracked balance / anchors)
