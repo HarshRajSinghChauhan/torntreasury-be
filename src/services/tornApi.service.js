@@ -1,40 +1,52 @@
-const env = require('../config/env');
-
 /**
- * Tracks Torn API rate limit (rolling 60-second window, max 100 requests).
+ * Tracks Torn API rate limit per user (rolling 60-second window, max 100 requests per key).
  */
 class RateLimitTracker {
-  static calls = []; // timestamps in milliseconds
-  static lastHeaderLimit = 100;
-  static lastHeaderRemaining = null;
+  static userBuckets = new Map();
 
-  static recordCall(headers = null) {
+  static getBucket(scope = 'global') {
+    const key = scope || 'global';
+    if (!this.userBuckets.has(key)) {
+      this.userBuckets.set(key, {
+        calls: [],
+        lastHeaderLimit: 100,
+        lastHeaderRemaining: null
+      });
+    }
+    return this.userBuckets.get(key);
+  }
+
+  static recordCall(headers = null, scope = 'global') {
+    const bucket = this.getBucket(scope);
     const now = Date.now();
-    this.calls.push(now);
-    this.cleanOldCalls();
+    bucket.calls.push(now);
+    this.cleanOldCalls(bucket);
 
     if (headers) {
       const limit = headers.get ? headers.get('x-ratelimit-limit') : headers['x-ratelimit-limit'];
       const remaining = headers.get ? headers.get('x-ratelimit-remaining') : headers['x-ratelimit-remaining'];
-      if (limit) this.lastHeaderLimit = parseInt(limit, 10);
-      if (remaining) this.lastHeaderRemaining = parseInt(remaining, 10);
+      if (limit) bucket.lastHeaderLimit = parseInt(limit, 10);
+      if (remaining !== undefined && remaining !== null) {
+        bucket.lastHeaderRemaining = parseInt(remaining, 10);
+      }
     }
   }
 
-  static cleanOldCalls() {
+  static cleanOldCalls(bucket) {
     const oneMinuteAgo = Date.now() - 60000;
-    this.calls = this.calls.filter(t => t > oneMinuteAgo);
+    bucket.calls = bucket.calls.filter(t => t > oneMinuteAgo);
   }
 
-  static getStatus() {
-    this.cleanOldCalls();
-    const used = this.calls.length;
-    const limit = this.lastHeaderLimit || 100;
-    const remaining = this.lastHeaderRemaining !== null
-      ? Math.min(this.lastHeaderRemaining, Math.max(0, limit - used))
+  static getStatus(scope = 'global') {
+    const bucket = this.getBucket(scope);
+    this.cleanOldCalls(bucket);
+    const used = bucket.calls.length;
+    const limit = bucket.lastHeaderLimit || 100;
+    const remaining = bucket.lastHeaderRemaining !== null
+      ? Math.min(bucket.lastHeaderRemaining, Math.max(0, limit - used))
       : Math.max(0, limit - used);
 
-    const oldest = this.calls[0] || null;
+    const oldest = bucket.calls[0] || null;
     const resetInSeconds = oldest ? Math.max(1, Math.ceil((oldest + 60000 - Date.now()) / 1000)) : 0;
 
     return {
@@ -46,24 +58,19 @@ class RateLimitTracker {
   }
 }
 
-/**
- * Service to interact with the official Torn City API.
- */
 class TornApiService {
-  static getRateLimitStatus() {
-    return RateLimitTracker.getStatus();
+  static getRateLimitStatus(userId = 'global') {
+    return RateLimitTracker.getStatus(userId);
   }
 
-  static recordApiCall(headers = null) {
-    RateLimitTracker.recordCall(headers);
+  static recordApiCall(headers = null, userId = 'global') {
+    RateLimitTracker.recordCall(headers, userId);
   }
 
   /**
    * Fetches all logs since fromTimestamp (inclusive), paginating backwards if >100 actions occurred.
-   * Guarantees 0 logs are lost even during high player activity bursts between sync cycles.
    */
-  static async fetchLogsSince(fromTimestamp = null, maxPages = 5) {
-    const apiKey = env.TORN_API_KEY;
+  static async fetchLogsSince(apiKey, fromTimestamp = null, userId = 'global', maxPages = 5) {
     if (!apiKey) return {};
 
     const collectedLogs = {};
@@ -73,7 +80,7 @@ class TornApiService {
 
     while (page < maxPages) {
       page++;
-      RateLimitTracker.recordCall();
+      RateLimitTracker.recordCall(null, userId);
 
       let url = `https://api.torn.com/user/?selections=log&to=${currentTo}&key=${apiKey}`;
       if (fromTimestamp) {
@@ -81,10 +88,10 @@ class TornApiService {
       }
 
       const res = await fetch(url, { headers: { 'User-Agent': 'TornTreasury/1.0' } });
-      RateLimitTracker.recordCall(res.headers);
+      RateLimitTracker.recordCall(res.headers, userId);
       const json = await res.json();
       if (json.error) {
-        console.error(`Error fetching logs since ${fromTimestamp}: ${json.error.error}`);
+        console.error(`Error fetching logs since ${fromTimestamp} for user ${userId}: ${json.error.error}`);
         break;
       }
 
@@ -103,16 +110,10 @@ class TornApiService {
         if (entry.timestamp < minTs) minTs = entry.timestamp;
       }
 
-      // If fewer than 100 logs returned, all logs in window were captured
       if (entries.length < 100) break;
-
-      // If we reached or passed fromTimestamp, stop
       if (fromTimestamp && minTs <= fromTimestamp) break;
-
-      // If no new entries were found, break to prevent infinite loop
       if (newCount === 0) break;
 
-      // Move window backwards for next page
       currentTo = minTs - 1;
       await new Promise(r => setTimeout(r, 400));
     }
@@ -121,26 +122,21 @@ class TornApiService {
   }
 
   /**
-   * Fetches user financial, net worth, log, and attack data from Torn API.
-   * Paginate logs since fromTimestamp so high-volume activity between syncs is never lost.
+   * Fetches user financial, net worth, log, and attack data from Torn API using the user's API key.
    */
-  static async fetchUserData(fromTimestamp = null) {
-    const apiKey = env.TORN_API_KEY;
-
+  static async fetchUserData(apiKey, fromTimestamp = null, userId = 'global') {
     if (!apiKey || apiKey === 'DEMO_KEY_REPLACE_WITH_YOUR_KEY' || apiKey === 'YOUR_TORN_FULL_ACCESS_KEY') {
-      RateLimitTracker.recordCall();
       return {
         isMock: true,
-        message: 'No active Torn API Key configured in backend .env. Operating in demo/mock mode.',
+        message: 'No active Torn API Key configured for this account.',
         data: null
       };
     }
 
     try {
-      RateLimitTracker.recordCall();
-      RateLimitTracker.recordCall();
+      RateLimitTracker.recordCall(null, userId);
+      RateLimitTracker.recordCall(null, userId);
 
-      // Fetch money + networth and attacks in parallel
       const [moneyRes, attacksRes] = await Promise.all([
         fetch(`https://api.torn.com/user/?selections=money,networth,basic&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
@@ -150,7 +146,7 @@ class TornApiService {
         })
       ]);
 
-      RateLimitTracker.recordCall(moneyRes.headers);
+      RateLimitTracker.recordCall(moneyRes.headers, userId);
 
       const [moneyData, attacksData] = await Promise.all([
         moneyRes.json(),
@@ -161,10 +157,8 @@ class TornApiService {
         throw new Error(`Torn API Error code ${moneyData.error.code}: ${moneyData.error.error}`);
       }
 
-      // Fetch logs from last registered timestamp, auto-paginating if >100 occurred
-      const logData = await this.fetchLogsSince(fromTimestamp);
+      const logData = await this.fetchLogsSince(apiKey, fromTimestamp, userId);
 
-      // Combine into unified payload
       const combined = {
         ...moneyData,
         attacks: attacksData.attacks || {},
@@ -177,7 +171,7 @@ class TornApiService {
         data: combined
       };
     } catch (err) {
-      console.error('Failed to fetch from Torn API:', err.message);
+      console.error(`Failed to fetch from Torn API for user ${userId}:`, err.message);
       throw err;
     }
   }

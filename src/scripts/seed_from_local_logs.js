@@ -91,22 +91,29 @@ async function run() {
     }
   }
 
-  console.log(`Inserting ${archivedLogsToInsert.length} archived logs...`);
-  const insertedArchived = await logsRepo.insertArchivedLogsBatch(archivedLogsToInsert);
+  const targetEmail = process.argv[2] || 'harshraj.singhchauhan567@gmail.com';
+  const userRes = await db.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [targetEmail]);
+  if (userRes.rows.length === 0) {
+    throw new Error(`User not found for email: ${targetEmail}`);
+  }
+  const userId = userRes.rows[0].id;
+
+  console.log(`Inserting ${archivedLogsToInsert.length} archived logs for user ${userId}...`);
+  const insertedArchived = await logsRepo.insertArchivedLogsBatch(userId, archivedLogsToInsert);
   console.log(`Inserted ${insertedArchived} new archived logs into database.`);
 
   if (vaultLogsToInsert.length > 0) {
-    const insertedVault = await vaultRepo.insertVaultLogsBatch(vaultLogsToInsert);
+    const insertedVault = await vaultRepo.insertVaultLogsBatch(userId, vaultLogsToInsert);
     console.log(`Inserted ${insertedVault} new vault logs into database.`);
   }
 
   if (muggingsToInsert.length > 0) {
-    const insertedMugs = await muggingsRepo.insertMuggingsBatch(muggingsToInsert);
+    const insertedMugs = await muggingsRepo.insertMuggingsBatch(userId, muggingsToInsert);
     console.log(`Inserted ${insertedMugs} new muggings into database.`);
   }
 
   console.log('Rebuilding inventory ledger from all archived logs...');
-  const itemCount = await inventoryRepo.rebuildInventoryFromArchivedLogs();
+  const itemCount = await inventoryRepo.rebuildInventoryFromArchivedLogs(userId);
   console.log(`Successfully rebuilt ${itemCount} items in database inventory ledger.`);
 
   process.exit(0);

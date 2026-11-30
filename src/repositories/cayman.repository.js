@@ -1,29 +1,32 @@
 const db = require('../config/db');
 
-async function getCaymanLogs({ limit = 50 } = {}) {
+async function getCaymanLogs({ userId, limit = 50 } = {}) {
   const result = await db.query(
-    `SELECT * FROM cayman_logs ORDER BY timestamp DESC, id DESC LIMIT $1`,
-    [limit]
+    `SELECT * FROM cayman_logs WHERE user_id = $1 ORDER BY timestamp DESC, id DESC LIMIT $2`,
+    [userId, limit]
   );
   return result.rows;
 }
 
-async function getCaymanSummary() {
+async function getCaymanSummary(userId) {
   const totals = await db.query(`
     SELECT
       COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
       COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
     FROM cayman_logs
-  `);
+    WHERE user_id = $1
+  `, [userId]);
 
   const totalDeposited = parseFloat(totals.rows[0].total_deposited);
   const totalWithdrawn = parseFloat(totals.rows[0].total_withdrawn);
 
   const snapshotRes = await db.query(
-    `SELECT cayman_bank FROM asset_snapshots ORDER BY timestamp DESC, id DESC LIMIT 1`
+    `SELECT cayman_bank FROM asset_snapshots WHERE user_id = $1 ORDER BY timestamp DESC, id DESC LIMIT 1`,
+    [userId]
   );
   const latestLogRes = await db.query(
-    `SELECT balance_after FROM cayman_logs WHERE balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1`
+    `SELECT balance_after FROM cayman_logs WHERE user_id = $1 AND balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1`,
+    [userId]
   );
 
   let currentBalance = totalDeposited - totalWithdrawn;
@@ -41,16 +44,17 @@ async function getCaymanSummary() {
   };
 }
 
-async function insertCaymanLogsBatch(logsList) {
+async function insertCaymanLogsBatch(userId, logsList) {
   if (!logsList || logsList.length === 0) return 0;
   let insertedCount = 0;
 
   for (const entry of logsList) {
     const res = await db.query(
-      `INSERT INTO cayman_logs (log_id, timestamp, action_type, amount, balance_after)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (log_id) DO NOTHING`,
+      `INSERT INTO cayman_logs (user_id, log_id, timestamp, action_type, amount, balance_after)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id, log_id) DO NOTHING`,
       [
+        userId,
         entry.log_id,
         entry.timestamp,
         entry.action_type,
@@ -64,14 +68,14 @@ async function insertCaymanLogsBatch(logsList) {
   return insertedCount;
 }
 
-async function backfillFromArchivedLogs() {
+async function backfillFromArchivedLogs(userId) {
   const res = await db.query(`
     SELECT log_id, timestamp, log_code, title, data_payload
     FROM archived_logs
-    WHERE log_code IN (6010, 6011)
-       OR LOWER(title) LIKE '%offshore bank%'
+    WHERE user_id = $1
+      AND (log_code IN (6010, 6011) OR LOWER(title) LIKE '%offshore bank%')
     ORDER BY timestamp ASC
-  `);
+  `, [userId]);
 
   const toInsert = [];
   for (const row of res.rows) {
@@ -105,7 +109,7 @@ async function backfillFromArchivedLogs() {
     }
   }
 
-  return await insertCaymanLogsBatch(toInsert);
+  return await insertCaymanLogsBatch(userId, toInsert);
 }
 
 module.exports = {

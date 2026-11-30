@@ -1,12 +1,12 @@
 const db = require('../config/db');
 
-async function getMuggings({ limit = 50, isIncoming = null }) {
-  let queryText = `SELECT * FROM muggings`;
-  const params = [];
+async function getMuggings({ userId, limit = 50, isIncoming = null }) {
+  let queryText = `SELECT * FROM muggings WHERE user_id = $1`;
+  const params = [userId];
 
   if (isIncoming !== null) {
     params.push(isIncoming);
-    queryText += ` WHERE is_incoming = $${params.length}`;
+    queryText += ` AND is_incoming = $${params.length}`;
   }
 
   queryText += ` ORDER BY timestamp DESC LIMIT $${params.length + 1}`;
@@ -16,7 +16,7 @@ async function getMuggings({ limit = 50, isIncoming = null }) {
   return result.rows;
 }
 
-async function getMuggingsSummary() {
+async function getMuggingsSummary(userId) {
   const result = await db.query(`
     SELECT
       COALESCE(SUM(CASE WHEN is_incoming = TRUE THEN amount ELSE 0 END), 0) AS total_lost,
@@ -25,7 +25,8 @@ async function getMuggingsSummary() {
       COUNT(CASE WHEN is_incoming = FALSE THEN 1 END) AS count_outgoing,
       COUNT(*) AS total_count
     FROM muggings
-  `);
+    WHERE user_id = $1
+  `, [userId]);
 
   const row = result.rows[0];
   const totalLost = parseFloat(row.total_lost);
@@ -42,16 +43,16 @@ async function getMuggingsSummary() {
   };
 }
 
-async function insertMuggingsBatch(muggingsList) {
+async function insertMuggingsBatch(userId, muggingsList) {
   if (!muggingsList || muggingsList.length === 0) return 0;
   let insertedCount = 0;
 
   for (const m of muggingsList) {
     const res = await db.query(
-      `INSERT INTO muggings (log_id, timestamp, is_incoming, target_id, target_name, amount, is_stealth)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (log_id) DO NOTHING`,
-      [m.log_id, m.timestamp, m.is_incoming, m.target_id || null, m.target_name || 'Anonymous', m.amount, m.is_stealth || false]
+      `INSERT INTO muggings (user_id, log_id, timestamp, is_incoming, target_id, target_name, amount, is_stealth)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (user_id, log_id) DO NOTHING`,
+      [userId, m.log_id, m.timestamp, m.is_incoming, m.target_id || null, m.target_name || 'Anonymous', m.amount, m.is_stealth || false]
     );
     if (res.rowCount > 0) insertedCount++;
   }

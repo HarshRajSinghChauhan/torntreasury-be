@@ -1,9 +1,9 @@
 const vaultRepo = require('../repositories/vault.repository');
 
 class VaultService {
-  static async getVaultOverview(options = {}) {
-    const logs = await vaultRepo.getVaultLogs(options);
-    const summary = await vaultRepo.getVaultSummary();
+  static async getVaultOverview({ userId, limit = 50 }) {
+    const logs = await vaultRepo.getVaultLogs({ userId, limit });
+    const summary = await vaultRepo.getVaultSummary(userId);
 
     return {
       summary,

@@ -6,7 +6,7 @@ async function getLogs(req, res, next) {
     const offset = parseInt(req.query.offset, 10) || 0;
     const category = req.query.category || null;
 
-    const data = await logsRepo.getArchivedLogs({ limit, category, offset });
+    const data = await logsRepo.getArchivedLogs({ userId: req.user.id, limit, category, offset });
     res.json({ success: true, data });
   } catch (err) {
     next(err);

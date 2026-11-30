@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { requireAuth, requireSyncAuth } = require('../middlewares/auth');
 
+const authRoutes = require('./auth.routes');
 const wealthRoutes = require('./wealth.routes');
 const bankRoutes = require('./bank.routes');
 const muggingsRoutes = require('./muggings.routes');
@@ -8,19 +10,27 @@ const ledgerRoutes = require('./ledger.routes');
 const vaultRoutes = require('./vault.routes');
 const caymanRoutes = require('./cayman.routes');
 const analyticsRoutes = require('./analytics.routes');
+const expensesRoutes = require('./expenses.routes');
 const syncRoutes = require('./sync.routes');
 const logsRoutes = require('./logs.routes');
 const settingsRoutes = require('./settings.routes');
 
-router.use('/wealth', wealthRoutes);
-router.use('/bank', bankRoutes);
-router.use('/muggings', muggingsRoutes);
-router.use('/ledger', ledgerRoutes);
-router.use('/vault', vaultRoutes);
-router.use('/cayman', caymanRoutes);
-router.use('/analytics', analyticsRoutes);
-router.use('/sync', syncRoutes);
-router.use('/logs', logsRoutes);
-router.use('/settings', settingsRoutes);
+// Public + authenticated account routes
+router.use('/auth', authRoutes);
+
+// Sync route supports either user JWT or cron x-api-secret
+router.use('/sync', requireSyncAuth, syncRoutes);
+
+// Strictly protected multi-user endpoints (JWT Authorization required)
+router.use('/wealth', requireAuth, wealthRoutes);
+router.use('/bank', requireAuth, bankRoutes);
+router.use('/muggings', requireAuth, muggingsRoutes);
+router.use('/ledger', requireAuth, ledgerRoutes);
+router.use('/vault', requireAuth, vaultRoutes);
+router.use('/cayman', requireAuth, caymanRoutes);
+router.use('/analytics', requireAuth, analyticsRoutes);
+router.use('/expenses', requireAuth, expensesRoutes);
+router.use('/logs', requireAuth, logsRoutes);
+router.use('/settings', requireAuth, settingsRoutes);
 
 module.exports = router;

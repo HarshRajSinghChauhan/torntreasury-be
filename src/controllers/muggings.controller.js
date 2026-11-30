@@ -7,7 +7,7 @@ async function getMuggings(req, res, next) {
     if (req.query.is_incoming === 'true') isIncoming = true;
     if (req.query.is_incoming === 'false') isIncoming = false;
 
-    const data = await muggingsService.getMuggingsOverview({ limit, isIncoming });
+    const data = await muggingsService.getMuggingsOverview({ userId: req.user.id, limit, isIncoming });
     res.json({ success: true, data });
   } catch (err) {
     next(err);

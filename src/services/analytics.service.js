@@ -17,7 +17,7 @@ function formatDayLabel(dateStr) {
 }
 
 class AnalyticsService {
-  static async getDashboardAnalytics() {
+  static async getDashboardAnalytics(userId) {
     const nowSec = Math.floor(Date.now() / 1000);
     const todayStr = toUtcDateStr(nowSec);
 
@@ -50,7 +50,8 @@ class AnalyticsService {
 
     // Load average buy cost per item from inventory_items for COGS calculation
     const invRes = await db.query(
-      `SELECT item_id, item_name, qty_bought, total_buy_cost FROM inventory_items`
+      `SELECT item_id, item_name, qty_bought, total_buy_cost FROM inventory_items WHERE user_id = $1`,
+      [userId]
     );
     const avgCostById = new Map();
     const avgCostByName = new Map();
@@ -66,10 +67,11 @@ class AnalyticsService {
     const logsRes = await db.query(
       `SELECT timestamp, title, data_payload
        FROM archived_logs
-       WHERE timestamp >= $1
+       WHERE user_id = $1
+         AND timestamp >= $2
          AND (LOWER(title) LIKE '%market sell%' OR LOWER(title) LIKE '%bazaar sell%')
        ORDER BY timestamp ASC`,
-      [sevenDaysStartSec]
+      [userId, sevenDaysStartSec]
     );
 
     const todayItemsMap = new Map();
