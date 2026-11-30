@@ -1,28 +1,43 @@
 const db = require('../config/db');
 
-// Master item dictionary for Torn City goods
+// Official master item dictionary for Torn City goods, plushies, flowers, and items
 const TORN_ITEM_NAMES = {
-  180: { name: 'Beer', country: 'Torn City' },
-  206: { name: 'Xanax', country: 'South Africa' },
-  258: { name: 'Chamois Plushie', country: 'Switzerland' },
-  260: { name: 'Jaguar Plushie', country: 'Mexico' },
-  261: { name: 'Kitsune Plushie', country: 'Japan' },
-  263: { name: 'Monkey Plushie', country: 'Argentina' },
-  264: { name: 'Red Fox Plushie', country: 'United Kingdom' },
-  266: { name: 'Nessie Plushie', country: 'United Kingdom' },
-  268: { name: 'Heather', country: 'United Kingdom' },
-  269: { name: 'African Violet', country: 'South Africa' },
-  271: { name: 'Cherry Blossom', country: 'Japan' },
-  272: { name: 'Peony', country: 'China' },
-  273: { name: 'Ceibo Flower', country: 'Argentina' },
-  274: { name: 'Edelweiss', country: 'Switzerland' },
-  281: { name: 'Wolverine Plushie', country: 'Canada' },
-  282: { name: 'Stingray Plushie', country: 'Cayman Islands' },
-  384: { name: 'Camel Plushie', country: 'United Arab Emirates' },
-  385: { name: 'Panda Plushie', country: 'China' },
-  560: { name: 'Fruitcake', country: 'Torn City' },
-  617: { name: 'Banana Orchid', country: 'Cayman Islands' },
-  618: { name: 'Tribulus Omanense', country: 'United Arab Emirates' }
+  // Common City Items & Consumables
+  180: { name: 'Bottle of Beer', country: 'Torn City', type: 'Alcohol' },
+  206: { name: 'Xanax', country: 'South Africa', type: 'Drug' },
+  560: { name: 'Fruitcake', country: 'Torn City', type: 'Material' },
+
+  // Official Plushies
+  186: { name: 'Sheep Plushie', country: 'Torn City', type: 'Plushie' },
+  187: { name: 'Teddy Bear Plushie', country: 'Torn City', type: 'Plushie' },
+  215: { name: 'Kitten Plushie', country: 'Torn City', type: 'Plushie' },
+  258: { name: 'Jaguar Plushie', country: 'Mexico', type: 'Plushie' },
+  261: { name: 'Wolverine Plushie', country: 'Canada', type: 'Plushie' },
+  266: { name: 'Nessie Plushie', country: 'United Kingdom', type: 'Plushie' },
+  268: { name: 'Red Fox Plushie', country: 'United Kingdom', type: 'Plushie' },
+  269: { name: 'Monkey Plushie', country: 'Argentina', type: 'Plushie' },
+  273: { name: 'Chamois Plushie', country: 'Switzerland', type: 'Plushie' },
+  274: { name: 'Panda Plushie', country: 'China', type: 'Plushie' },
+  281: { name: 'Lion Plushie', country: 'South Africa', type: 'Plushie' },
+  384: { name: 'Camel Plushie', country: 'United Arab Emirates', type: 'Plushie' },
+  618: { name: 'Stingray Plushie', country: 'Cayman Islands', type: 'Plushie' },
+
+  // Official Flowers
+  97:  { name: 'Bunch of Flowers', country: 'Torn City', type: 'Flower' },
+  129: { name: 'Dozen Roses', country: 'Torn City', type: 'Flower' },
+  183: { name: 'Single Red Rose', country: 'Torn City', type: 'Flower' },
+  184: { name: 'Bunch of Black Roses', country: 'Torn City', type: 'Flower' },
+  260: { name: 'Dahlia', country: 'Mexico', type: 'Flower' },
+  263: { name: 'Crocus', country: 'Canada', type: 'Flower' },
+  264: { name: 'Orchid', country: 'Hawaii', type: 'Flower' },
+  267: { name: 'Heather', country: 'United Kingdom', type: 'Flower' },
+  271: { name: 'Ceibo Flower', country: 'Argentina', type: 'Flower' },
+  272: { name: 'Edelweiss', country: 'Switzerland', type: 'Flower' },
+  276: { name: 'Peony', country: 'China', type: 'Flower' },
+  277: { name: 'Cherry Blossom', country: 'Japan', type: 'Flower' },
+  282: { name: 'African Violet', country: 'South Africa', type: 'Flower' },
+  385: { name: 'Tribulus Omanense', country: 'United Arab Emirates', type: 'Flower' },
+  617: { name: 'Banana Orchid', country: 'Cayman Islands', type: 'Flower' }
 };
 
 async function getAllInventoryItems() {
