@@ -1,4 +1,5 @@
 const tornApiService = require('./tornApi.service');
+const usersRepo = require('../repositories/users.repository');
 const wealthRepo = require('../repositories/wealth.repository');
 const bankRepo = require('../repositories/bank.repository');
 const muggingsRepo = require('../repositories/muggings.repository');
@@ -7,56 +8,37 @@ const vaultRepo = require('../repositories/vault.repository');
 const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 
-// Common item ID to names in Torn City
-const TORN_ITEM_NAMES = inventoryRepo.TORN_ITEM_NAMES;
-
 class SyncService {
   /**
-   * Syncs data from Torn City API into PostgreSQL.
+   * Syncs a single user's Torn City data into PostgreSQL using their stored Torn API key.
    */
-  static async syncAll() {
-    console.log('🔄 Initiating TornTreasury full synchronization...');
-    const now = Math.floor(Date.now() / 1000);
+  static async syncUser(userId) {
+    if (!userId) {
+      throw new Error('syncUser requires a valid userId');
+    }
 
-    // Retrieve the most recent log timestamp in the DB to avoid any dropped logs
-    const lastRegisteredTimestamp = await logsRepo.getLatestLogTimestamp();
-    const apiResult = await tornApiService.fetchUserData(lastRegisteredTimestamp);
+    const now = Math.floor(Date.now() / 1000);
+    const apiKey = await usersRepo.getDecryptedTornApiKey(userId);
+
+    if (!apiKey || apiKey === 'DEMO_KEY_REPLACE_WITH_YOUR_KEY' || apiKey === 'YOUR_TORN_FULL_ACCESS_KEY') {
+      return {
+        status: 'skipped',
+        mode: 'unconfigured',
+        message: 'No Torn API Key configured for this user. Add your Torn API Key in Settings to start live synchronization.',
+        synced_at: now
+      };
+    }
+
+    console.log(`🔄 Syncing TornTreasury data for user ${userId}...`);
+    const lastRegisteredTimestamp = await logsRepo.getLatestLogTimestamp(userId);
+    const apiResult = await tornApiService.fetchUserData(apiKey, lastRegisteredTimestamp, userId);
 
     if (apiResult.isMock || !apiResult.data) {
-      const latest = await wealthRepo.getLatestSnapshot();
-      let updatedSnapshot;
-
-      if (latest) {
-        const pocket = parseFloat(latest.pocket_money) + Math.floor((Math.random() - 0.4) * 50000);
-        const cayman = parseFloat(latest.cayman_bank);
-        const vault = parseFloat(latest.faction_vault);
-        const cityBank = parseFloat(latest.city_bank);
-        const points = parseFloat(latest.points_value);
-        const stocks = parseFloat(latest.stock_value) + Math.floor((Math.random() - 0.48) * 100000);
-        const chips = parseFloat(latest.casino_chips);
-        const items = parseFloat(latest.items_value || 0);
-        const totalNetWorth = pocket + cityBank + cayman + vault + points + stocks + chips + items;
-
-        updatedSnapshot = await wealthRepo.createSnapshot({
-          timestamp: now,
-          pocket_money: Math.max(0, pocket),
-          city_bank: cityBank,
-          cayman_bank: cayman,
-          faction_vault: vault,
-          points_value: points,
-          casino_chips: chips,
-          stock_value: Math.max(0, stocks),
-          items_value: items,
-          total_net_worth: totalNetWorth
-        });
-      }
-
       return {
-        status: 'completed',
-        mode: 'demo',
-        message: 'Sync completed in Demo Mode. To view your live Torn data, enter your Torn API Key in the Settings menu or in torn-backend/.env.',
-        synced_at: now,
-        snapshot: updatedSnapshot
+        status: 'skipped',
+        mode: 'unconfigured',
+        message: apiResult.message || 'No live data returned.',
+        synced_at: now
       };
     }
 
@@ -69,7 +51,6 @@ class SyncService {
       inventory_updated: 0
     };
 
-    // First process any new vault logs so vaultSummary is up to date
     const rawLogs = tornData.log || {};
     const archivedLogsToInsert = [];
     const muggingsToInsert = [];
@@ -90,7 +71,7 @@ class SyncService {
       const logCode = parseInt(entry.log, 10);
       const titleLower = (entry.title || '').toLowerCase();
 
-      // Check for Mugging loss in log (Log 8156: "Attack mug receive")
+      // Incoming mugging loss (Log 8156)
       if (logCode === 8156 || titleLower.includes('mug receive')) {
         const stolenAmount = parseFloat(entry.data?.money_mugged || entry.data?.amount || 0);
         const attackerId = entry.data?.attacker && entry.data?.attacker !== 0 ? parseInt(entry.data.attacker, 10) : null;
@@ -112,7 +93,7 @@ class SyncService {
         }
       }
 
-      // Check for Outgoing Mug in log (Log 8155: "Attack mug")
+      // Outgoing mugging win (Log 8155)
       if (logCode === 8155 || (titleLower.includes('attack mug') && !titleLower.includes('receive'))) {
         const wonAmount = parseFloat(entry.data?.money_mugged || entry.data?.amount || 0);
         const defenderId = entry.data?.defender && entry.data?.defender !== 0 ? parseInt(entry.data.defender, 10) : null;
@@ -131,7 +112,7 @@ class SyncService {
         }
       }
 
-      // Check for Faction transactions
+      // Faction Vault transactions (6726, 6727, 6736, 6738)
       if (logCode === 6726 || titleLower.includes('faction deposit')) {
         const amount = parseFloat(entry.data?.money_deposited || entry.data?.money || entry.data?.amount || 0);
         if (amount > 0) {
@@ -188,7 +169,7 @@ class SyncService {
         }
       }
 
-      // Check for Cayman Offshore Bank deposits & withdrawals (Log 6010 / 6011)
+      // Cayman Offshore Bank deposits & withdrawals (6010, 6011)
       if (logCode === 6010 || titleLower.includes('offshore bank deposit')) {
         const amount = parseFloat(entry.data?.deposited || entry.data?.money_deposited || entry.data?.amount || entry.data?.money || 0);
         const balanceAfter = entry.data?.balance !== undefined ? parseFloat(entry.data.balance) : null;
@@ -217,29 +198,26 @@ class SyncService {
     }
 
     if (archivedLogsToInsert.length > 0) {
-      await logsRepo.insertArchivedLogsBatch(archivedLogsToInsert);
+      await logsRepo.insertArchivedLogsBatch(userId, archivedLogsToInsert);
     }
     if (muggingsToInsert.length > 0) {
-      stats.muggings_added = await muggingsRepo.insertMuggingsBatch(muggingsToInsert);
+      stats.muggings_added = await muggingsRepo.insertMuggingsBatch(userId, muggingsToInsert);
     }
     if (vaultLogsToInsert.length > 0) {
-      stats.vault_logs_added = await vaultRepo.insertVaultLogsBatch(vaultLogsToInsert);
+      stats.vault_logs_added = await vaultRepo.insertVaultLogsBatch(userId, vaultLogsToInsert);
     }
     if (caymanLogsToInsert.length > 0) {
-      stats.cayman_logs_added = await caymanRepo.insertCaymanLogsBatch(caymanLogsToInsert);
+      stats.cayman_logs_added = await caymanRepo.insertCaymanLogsBatch(userId, caymanLogsToInsert);
     }
 
-    // Idempotently recalculate and sync inventory from deduplicated archived logs
     try {
-      stats.inventory_updated = await inventoryRepo.rebuildInventoryFromArchivedLogs();
+      stats.inventory_updated = await inventoryRepo.rebuildInventoryFromArchivedLogs(userId);
     } catch (invErr) {
-      console.error('Failed to rebuild inventory ledger from archived logs:', invErr);
+      console.error(`Failed to rebuild inventory ledger for user ${userId}:`, invErr);
     }
 
-    // Now get the current faction vault balance (accounting for personal tracked balance / anchors)
-    const vaultSummary = await vaultRepo.getVaultSummary();
+    const vaultSummary = await vaultRepo.getVaultSummary(userId);
 
-    // 1. Process and store asset snapshot
     const networth = tornData.networth || {};
     const pocketMoney = parseFloat(networth.wallet !== undefined ? networth.wallet : (tornData.money_onhand || 0));
 
@@ -255,7 +233,6 @@ class SyncService {
     }
 
     const caymanBank = parseFloat(networth.cayman !== undefined ? networth.cayman : (tornData.cayman_bank || 0));
-    // If networth.vault is reported by Torn > 0, use it; otherwise use personal tracked vault balance!
     const factionVault = parseFloat(networth.vault !== undefined && parseFloat(networth.vault) > 0 ? networth.vault : vaultSummary.current_balance);
     const pointsValue = parseFloat(networth.points !== undefined ? networth.points : (parseFloat(tornData.points || 0) * 45000));
     const casinoChips = parseFloat(networth.piggybank !== undefined ? networth.piggybank : (tornData.casino_chips || 0));
@@ -263,7 +240,7 @@ class SyncService {
     const itemsValue = parseFloat(networth.items !== undefined ? networth.items : 0);
     const totalNetWorth = pocketMoney + cityBankAmount + caymanBank + factionVault + pointsValue + casinoChips + stockValue + itemsValue;
 
-    const snapshot = await wealthRepo.createSnapshot({
+    const snapshot = await wealthRepo.createSnapshot(userId, {
       timestamp: now,
       pocket_money: pocketMoney,
       city_bank: cityBankAmount,
@@ -276,14 +253,13 @@ class SyncService {
       total_net_worth: totalNetWorth
     });
 
-    // Update City Bank investment record
     if (cityBankAmount > 0) {
       const maturity = now + cityBankTimeLeft;
       const durationDays = cityBankTimeLeft > 30 * 86400 ? 90 : (cityBankTimeLeft > 14 * 86400 ? 30 : (cityBankTimeLeft > 7 * 86400 ? 14 : 7));
       const interestRate = durationDays >= 90 ? 18.25 : (durationDays >= 30 ? 6.5 : (durationDays >= 14 ? 2.5 : 1.2));
       const expectedProfit = cityBankAmount * (interestRate / 100);
 
-      await bankRepo.saveBankInvestment({
+      await bankRepo.saveBankInvestment(userId, {
         started_timestamp: maturity - (durationDays * 86400),
         maturity_timestamp: maturity,
         duration_days: durationDays,
@@ -294,7 +270,8 @@ class SyncService {
       });
     }
 
-    console.log('✅ Synchronization completed:', stats);
+    await usersRepo.updateLastSyncedAt(userId, now);
+    console.log(`✅ Synchronization completed for user ${userId}:`, stats);
 
     return {
       status: 'completed',
@@ -302,6 +279,32 @@ class SyncService {
       synced_at: now,
       stats,
       snapshot
+    };
+  }
+
+  /**
+   * Syncs all users who have a Torn API key configured (called by background scheduler / cron).
+   */
+  static async syncAll() {
+    const users = await usersRepo.getAllUsersWithTornKeys();
+    console.log(`🔄 [Batch Sync] Syncing ${users.length} active user(s)...`);
+
+    const results = [];
+    for (const u of users) {
+      try {
+        const res = await this.syncUser(u.id);
+        results.push({ user_id: u.id, email: u.email, status: res.status, stats: res.stats });
+      } catch (err) {
+        console.error(`❌ [Batch Sync] Failed for user ${u.email}:`, err.message);
+        results.push({ user_id: u.id, email: u.email, status: 'error', error: err.message });
+      }
+    }
+
+    return {
+      status: 'completed',
+      users_synced: results.length,
+      synced_at: Math.floor(Date.now() / 1000),
+      results
     };
   }
 }

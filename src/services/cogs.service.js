@@ -1,8 +1,8 @@
 const inventoryRepo = require('../repositories/inventory.repository');
 
 class CogsService {
-  static async getLedgerOverview() {
-    const rawItems = await inventoryRepo.getAllInventoryItems();
+  static async getLedgerOverview(userId) {
+    const rawItems = await inventoryRepo.getAllInventoryItems(userId);
 
     let totalCogs = 0;
     let totalRevenue = 0;

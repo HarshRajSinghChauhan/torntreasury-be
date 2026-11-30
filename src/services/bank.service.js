@@ -1,8 +1,8 @@
 const bankRepo = require('../repositories/bank.repository');
 
 class BankService {
-  static async getActiveInvestment() {
-    const inv = await bankRepo.getActiveInvestment();
+  static async getActiveInvestment(userId) {
+    const inv = await bankRepo.getActiveInvestment(userId);
     if (!inv) return null;
 
     const now = Math.floor(Date.now() / 1000);
@@ -16,12 +16,10 @@ class BankService {
     const expectedProfit = parseFloat(inv.expected_profit);
     const interestRate = parseFloat(inv.interest_rate);
 
-    // Dynamic accrued profit calculation to the current second
     const progressRatio = elapsedSec / durationSec;
     const accruedProfit = expectedProfit * progressRatio;
     const progressPercent = Math.min(100, Math.max(0, progressRatio * 100));
 
-    // Remaining human readable format
     const days = Math.floor(remainingSec / 86400);
     const hours = Math.floor((remainingSec % 86400) / 3600);
     const minutes = Math.floor((remainingSec % 3600) / 60);
@@ -41,8 +39,8 @@ class BankService {
     };
   }
 
-  static async getHistory(limit = 20) {
-    return await bankRepo.getInvestmentHistory(limit);
+  static async getHistory(userId, limit = 20) {
+    return await bankRepo.getInvestmentHistory(userId, limit);
   }
 }
 

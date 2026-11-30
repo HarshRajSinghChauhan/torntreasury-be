@@ -1,8 +1,8 @@
 const wealthRepo = require('../repositories/wealth.repository');
 
 class WealthService {
-  static async getOverview() {
-    let latest = await wealthRepo.getLatestSnapshot();
+  static async getOverview(userId) {
+    let latest = await wealthRepo.getLatestSnapshot(userId);
 
     if (!latest) {
       latest = {
@@ -39,8 +39,8 @@ class WealthService {
     };
   }
 
-  static async getHistory(limit = 30) {
-    return await wealthRepo.getSnapshotHistory(limit);
+  static async getHistory(userId, limit = 30) {
+    return await wealthRepo.getSnapshotHistory(userId, limit);
   }
 }
 

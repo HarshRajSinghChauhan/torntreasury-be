@@ -3,7 +3,6 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const env = require('./src/config/env');
-const authMiddleware = require('./src/middlewares/auth');
 const errorHandler = require('./src/middlewares/errorHandler');
 const apiRoutes = require('./src/routes');
 const syncService = require('./src/services/sync.service');
@@ -31,8 +30,8 @@ app.get(['/', '/health'], (req, res) => {
   });
 });
 
-// Protected API routes
-app.use('/api', authMiddleware, apiRoutes);
+// API routes (route-level JWT auth & sync secret enforced inside apiRoutes)
+app.use('/api', apiRoutes);
 
 // 404 handler for unknown routes
 app.use((req, res) => {
@@ -50,7 +49,7 @@ if (process.env.NODE_ENV !== 'test') {
   app.listen(PORT, () => {
     console.log(`===============================================`);
     console.log(`🚀 TornTreasury Backend running on port ${PORT}`);
-    console.log(`🔒 Authentication: x-api-secret enforced`);
+    console.log(`🔒 Authentication: Multi-user JWT Bearer Auth enforced`);
     console.log(`📡 Healthcheck: http://localhost:${PORT}/health`);
 
     // Automatic background sync scheduler (runs every 15 minutes by default)

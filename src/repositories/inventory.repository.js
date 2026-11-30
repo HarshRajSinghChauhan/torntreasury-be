@@ -1,28 +1,29 @@
 const db = require('../config/db');
 const { getItemInfo, TORN_ITEM_CATALOG } = require('../config/tornItemsCatalog');
 
-async function getAllInventoryItems() {
+async function getAllInventoryItems(userId) {
   const result = await db.query(
-    `SELECT * FROM inventory_items ORDER BY total_revenue DESC, qty_bought DESC`
+    `SELECT * FROM inventory_items WHERE user_id = $1 ORDER BY total_revenue DESC, qty_bought DESC`,
+    [userId]
   );
   return result.rows;
 }
 
 /**
- * Idempotently rebuilds the inventory_items ledger from deduplicated archived_logs.
- * Prevents inflation/duplication bugs caused by re-syncing the same trade logs.
+ * Idempotently rebuilds a specific user's inventory_items ledger from their deduplicated archived_logs.
  */
-async function rebuildInventoryFromArchivedLogs() {
+async function rebuildInventoryFromArchivedLogs(userId) {
   const client = await db.pool.connect();
   try {
     await client.query('BEGIN');
 
-    // Fetch all deduplicated trade logs
     const res = await client.query(
-      `SELECT log_id, timestamp, title, data_payload 
-       FROM archived_logs 
-       WHERE LOWER(title) LIKE '%buy%' OR LOWER(title) LIKE '%sell%'
-       ORDER BY timestamp ASC`
+      `SELECT log_id, timestamp, title, data_payload
+       FROM archived_logs
+       WHERE user_id = $1
+         AND (LOWER(title) LIKE '%buy%' OR LOWER(title) LIKE '%sell%')
+       ORDER BY timestamp ASC`,
+      [userId]
     );
 
     const itemMap = new Map();
@@ -31,7 +32,6 @@ async function rebuildInventoryFromArchivedLogs() {
       const titleLower = (row.title || '').toLowerCase();
       const data = typeof row.data_payload === 'string' ? JSON.parse(row.data_payload) : (row.data_payload || {});
 
-      // Purchases abroad or in shops
       if (titleLower.includes('abroad buy') || titleLower.includes('shop buy')) {
         const itemId = parseInt(data.item, 10) || 0;
         const qty = parseInt(data.quantity, 10) || 0;
@@ -57,7 +57,6 @@ async function rebuildInventoryFromArchivedLogs() {
         }
       }
 
-      // Market or Bazaar sales
       if (titleLower.includes('market sell') || titleLower.includes('bazaar sell')) {
         const items = data.items || [];
         const costTotal = parseFloat(data.cost_total) || 0;
@@ -90,15 +89,15 @@ async function rebuildInventoryFromArchivedLogs() {
       }
     }
 
-    // Clear existing inventory_items
-    await client.query('DELETE FROM inventory_items');
+    // Strictly delete ONLY this user's rows
+    await client.query('DELETE FROM inventory_items WHERE user_id = $1', [userId]);
 
-    // Insert clean aggregated items
     for (const item of itemMap.values()) {
       await client.query(
-        `INSERT INTO inventory_items (item_id, item_name, country, qty_bought, total_buy_cost, qty_sold, total_revenue, fees_paid, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)`,
+        `INSERT INTO inventory_items (user_id, item_id, item_name, country, qty_bought, total_buy_cost, qty_sold, total_revenue, fees_paid, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)`,
         [
+          userId,
           item.item_id,
           item.item_name,
           item.country,
@@ -121,11 +120,11 @@ async function rebuildInventoryFromArchivedLogs() {
   }
 }
 
-async function upsertInventoryItem(item) {
+async function upsertInventoryItem(userId, item) {
   const result = await db.query(
-    `INSERT INTO inventory_items (item_id, item_name, country, qty_bought, total_buy_cost, qty_sold, total_revenue, fees_paid)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (item_name) DO UPDATE SET
+    `INSERT INTO inventory_items (user_id, item_id, item_name, country, qty_bought, total_buy_cost, qty_sold, total_revenue, fees_paid)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (user_id, item_name) DO UPDATE SET
        item_id = EXCLUDED.item_id,
        country = EXCLUDED.country,
        qty_bought = EXCLUDED.qty_bought,
@@ -136,6 +135,7 @@ async function upsertInventoryItem(item) {
        updated_at = CURRENT_TIMESTAMP
      RETURNING *`,
     [
+      userId,
       item.item_id || 0,
       item.item_name,
       item.country || 'Torn City',
