@@ -38,7 +38,7 @@ async function rebuildInventoryFromArchivedLogs() {
         const costTotal = parseFloat(data.cost_total || (data.cost_each ? data.cost_each * qty : 0)) || 0;
 
         if (itemId > 0 && qty > 0 && costTotal > 0) {
-          const info = getItemInfo(itemId);
+          const info = getItemInfo(itemId, data.area);
           if (!itemMap.has(info.name)) {
             itemMap.set(info.name, {
               item_id: itemId,
