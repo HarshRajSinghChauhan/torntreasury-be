@@ -32,6 +32,12 @@ const ITEM_COUNTRIES = {
   // Canada
   261: 'Canada', // Wolverine Plushie
   263: 'Canada', // Crocus
+  1483: 'Canada', // Insulin
+
+  // Switzerland
+  272: 'Switzerland', // Edelweiss
+  273: 'Switzerland', // Chamois Plushie
+  1491: 'Switzerland', // Ergotamine Ampoule
 
   // Hawaii
   264: 'Hawaii', // Orchid
@@ -1003,8 +1009,17 @@ RAW_MAPPINGS.trim().split('\n').forEach(line => {
   }
 });
 
+const EXTRA_ITEMS = {
+  1125: { id: 1125, name: 'Card Skimmer', country: 'Torn City' },
+  1458: { id: 1458, name: 'Diesel', country: 'Torn City' },
+  1459: { id: 1459, name: 'Hydrogen Tank', country: 'Torn City' },
+  1483: { id: 1483, name: 'Insulin', country: 'Canada' },
+  1491: { id: 1491, name: 'Ergotamine Ampoule', country: 'Switzerland' }
+};
+
 function getItemInfo(id) {
   const numericId = parseInt(id, 10);
+  if (EXTRA_ITEMS[numericId]) return EXTRA_ITEMS[numericId];
   return TORN_ITEM_CATALOG[numericId] || {
     id: numericId,
     name: `Item #${numericId}`,
