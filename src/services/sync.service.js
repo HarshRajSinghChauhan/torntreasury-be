@@ -162,6 +162,27 @@ class SyncService {
             balance_after: null
           });
         }
+      } else if (logCode === 6738 || titleLower.includes('faction money balance change receive')) {
+        const balBefore = parseFloat(entry.data?.balance_before || 0);
+        const balAfter = parseFloat(entry.data?.balance_after || 0);
+        const diff = balAfter - balBefore;
+        if (diff > 0) {
+          vaultLogsToInsert.push({
+            log_id: `vault_${logId}`,
+            timestamp: entry.timestamp,
+            action_type: 'deposit',
+            amount: diff,
+            balance_after: balAfter
+          });
+        } else if (diff < 0) {
+          vaultLogsToInsert.push({
+            log_id: `vault_${logId}`,
+            timestamp: entry.timestamp,
+            action_type: 'withdrawal',
+            amount: Math.abs(diff),
+            balance_after: balAfter
+          });
+        }
       }
     }
 
