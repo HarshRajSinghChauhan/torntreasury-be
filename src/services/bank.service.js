@@ -24,19 +24,114 @@ class BankService {
     const hours = Math.floor((remainingSec % 86400) / 3600);
     const minutes = Math.floor((remainingSec % 3600) / 60);
 
+    const totalAtMaturity = Math.round((principal + expectedProfit) * 100) / 100;
+    const currentEstimatedTotal = Math.round((principal + accruedProfit) * 100) / 100;
+
     return {
       ...inv,
       principal,
       expected_profit: expectedProfit,
       interest_rate: interestRate,
       accrued_profit: Math.round(accruedProfit * 100) / 100,
-      total_at_maturity: principal + expectedProfit,
-      current_estimated_total: principal + accruedProfit,
+      total_at_maturity: totalAtMaturity,
+      current_estimated_total: currentEstimatedTotal,
       progress_percent: parseFloat(progressPercent.toFixed(2)),
       remaining_seconds: remainingSec,
       remaining_formatted: `${days}d ${hours}h ${minutes}m`,
       is_matured: remainingSec === 0
     };
+  }
+
+  /**
+   * Reconciles Torn City Bank live state against exact Bank invest (5450) / withdraw (5451) logs.
+   * Torn's city_bank.amount & networth.bank return the matured payout (worth), not the deposited principal.
+   */
+  static async reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now) {
+    if (!cityBankAmount || cityBankAmount <= 0) {
+      await bankRepo.closeActiveInvestments(userId, now);
+      return null;
+    }
+
+    const bankLogs = await bankRepo.getRecentBankLogs(userId);
+    const latestInvestLog = bankLogs.find((r) => parseInt(r.log_code, 10) === 5450);
+    const latestWithdrawLog = bankLogs.find((r) => parseInt(r.log_code, 10) === 5451);
+
+    if (latestInvestLog) {
+      const investTs = parseInt(latestInvestLog.timestamp, 10);
+      const withdrawAfterInvest = latestWithdrawLog && parseInt(latestWithdrawLog.timestamp, 10) > investTs;
+      const data = typeof latestInvestLog.data_payload === 'string'
+        ? JSON.parse(latestInvestLog.data_payload)
+        : (latestInvestLog.data_payload || {});
+
+      const loggedPrincipal = parseFloat(data.amount || 0);
+      const loggedWorth = parseFloat(data.worth || 0);
+      const loggedPercent = parseFloat(data.percent || 0);
+      const durationSec = parseInt(data.duration, 10) || 604800;
+      const maturityTs = investTs + durationSec;
+
+      const worthMatches = loggedWorth > 0 && Math.abs(Math.round(loggedWorth) - Math.round(cityBankAmount)) <= 5;
+      const maturityMatches = Math.abs(maturityTs - (now + cityBankTimeLeft)) <= 180;
+
+      if (!withdrawAfterInvest && loggedPrincipal > 0 && (worthMatches || maturityMatches)) {
+        const durationDays = Math.max(1, Math.round(durationSec / 86400));
+        const payout = cityBankAmount > loggedPrincipal ? cityBankAmount : Math.round(loggedWorth);
+        const expectedProfit = Math.max(0, Math.round((payout - loggedPrincipal) * 100) / 100);
+        const interestRate = loggedPercent > 0
+          ? loggedPercent
+          : Math.round(((expectedProfit / loggedPrincipal) * 100) * 1000) / 1000;
+
+        return await bankRepo.saveBankInvestment(userId, {
+          started_timestamp: investTs,
+          maturity_timestamp: maturityTs,
+          duration_days: durationDays,
+          principal: loggedPrincipal,
+          interest_rate: interestRate,
+          expected_profit: expectedProfit,
+          status: 'active',
+          now
+        });
+      }
+    }
+
+    // Fallback when no matching 5450 Bank invest log is archived: treat cityBankAmount as matured worth
+    const existingActive = await bankRepo.getActiveInvestment(userId);
+    const estimatedMaturity = now + cityBankTimeLeft;
+
+    if (existingActive) {
+      const existingMaturity = parseInt(existingActive.maturity_timestamp, 10);
+      const existingWorth = parseFloat(existingActive.principal) + parseFloat(existingActive.expected_profit);
+      const sameTerm = Math.abs(existingMaturity - estimatedMaturity) <= 300 ||
+        (cityBankTimeLeft === 0 && Math.abs(Math.round(existingWorth) - Math.round(cityBankAmount)) <= 5);
+
+      if (sameTerm) {
+        return await bankRepo.saveBankInvestment(userId, {
+          started_timestamp: parseInt(existingActive.started_timestamp, 10),
+          maturity_timestamp: cityBankTimeLeft > 0 ? estimatedMaturity : existingMaturity,
+          duration_days: parseInt(existingActive.duration_days, 10),
+          principal: parseFloat(existingActive.principal),
+          interest_rate: parseFloat(existingActive.interest_rate),
+          expected_profit: parseFloat(existingActive.expected_profit),
+          status: 'active',
+          now
+        });
+      }
+    }
+
+    const durationDays = cityBankTimeLeft > 30 * 86400 ? 90 : (cityBankTimeLeft > 14 * 86400 ? 30 : (cityBankTimeLeft > 7 * 86400 ? 14 : 7));
+    const interestRate = durationDays >= 90 ? 18.25 : (durationDays >= 30 ? 6.5 : (durationDays >= 14 ? 2.5 : 1.2));
+    const principal = Math.round(cityBankAmount / (1 + interestRate / 100));
+    const expectedProfit = Math.max(0, cityBankAmount - principal);
+
+    return await bankRepo.saveBankInvestment(userId, {
+      started_timestamp: estimatedMaturity - (durationDays * 86400),
+      maturity_timestamp: estimatedMaturity,
+      duration_days: durationDays,
+      principal,
+      interest_rate: interestRate,
+      expected_profit: expectedProfit,
+      status: 'active',
+      now
+    });
   }
 
   static async getHistory(userId, limit = 20) {

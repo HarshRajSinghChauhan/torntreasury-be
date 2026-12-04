@@ -22,6 +22,16 @@ async function saveBankInvestment(userId, inv) {
     [userId, inv.started_timestamp]
   );
 
+  // Close out any stale active rows for other investment cycles so only the current investment stays active
+  if ((inv.status || 'active') === 'active') {
+    await db.query(
+      `UPDATE bank_investments
+       SET status = CASE WHEN maturity_timestamp <= $3 THEN 'matured' ELSE 'withdrawn' END
+       WHERE user_id = $1 AND status = 'active' AND started_timestamp <> $2`,
+      [userId, inv.started_timestamp, inv.now || Math.floor(Date.now() / 1000)]
+    );
+  }
+
   if (existing.rows.length > 0) {
     const result = await db.query(
       `UPDATE bank_investments
@@ -42,8 +52,31 @@ async function saveBankInvestment(userId, inv) {
   }
 }
 
+async function closeActiveInvestments(userId, nowTs) {
+  await db.query(
+    `UPDATE bank_investments
+     SET status = CASE WHEN maturity_timestamp <= $2 THEN 'matured' ELSE 'withdrawn' END
+     WHERE user_id = $1 AND status = 'active'`,
+    [userId, nowTs || Math.floor(Date.now() / 1000)]
+  );
+}
+
+async function getRecentBankLogs(userId) {
+  const result = await db.query(
+    `SELECT log_id, timestamp, log_code, data_payload
+     FROM archived_logs
+     WHERE user_id = $1 AND log_code IN (5450, 5451)
+     ORDER BY timestamp DESC
+     LIMIT 10`,
+    [userId]
+  );
+  return result.rows;
+}
+
 module.exports = {
   getActiveInvestment,
   getInvestmentHistory,
-  saveBankInvestment
+  saveBankInvestment,
+  closeActiveInvestments,
+  getRecentBankLogs
 };

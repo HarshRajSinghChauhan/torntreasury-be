@@ -1,7 +1,7 @@
 const tornApiService = require('./tornApi.service');
 const usersRepo = require('../repositories/users.repository');
 const wealthRepo = require('../repositories/wealth.repository');
-const bankRepo = require('../repositories/bank.repository');
+const bankService = require('./bank.service');
 const muggingsRepo = require('../repositories/muggings.repository');
 const logsRepo = require('../repositories/logs.repository');
 const vaultRepo = require('../repositories/vault.repository');
@@ -253,22 +253,7 @@ class SyncService {
       total_net_worth: totalNetWorth
     });
 
-    if (cityBankAmount > 0) {
-      const maturity = now + cityBankTimeLeft;
-      const durationDays = cityBankTimeLeft > 30 * 86400 ? 90 : (cityBankTimeLeft > 14 * 86400 ? 30 : (cityBankTimeLeft > 7 * 86400 ? 14 : 7));
-      const interestRate = durationDays >= 90 ? 18.25 : (durationDays >= 30 ? 6.5 : (durationDays >= 14 ? 2.5 : 1.2));
-      const expectedProfit = cityBankAmount * (interestRate / 100);
-
-      await bankRepo.saveBankInvestment(userId, {
-        started_timestamp: maturity - (durationDays * 86400),
-        maturity_timestamp: maturity,
-        duration_days: durationDays,
-        principal: cityBankAmount,
-        interest_rate: interestRate,
-        expected_profit: expectedProfit,
-        status: 'active'
-      });
-    }
+    await bankService.reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now);
 
     await usersRepo.updateLastSyncedAt(userId, now);
     console.log(`✅ Synchronization completed for user ${userId}:`, stats);
