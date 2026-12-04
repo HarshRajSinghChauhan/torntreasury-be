@@ -1,5 +1,23 @@
 const db = require('../config/db');
 const { getItemInfo, TORN_ITEM_CATALOG } = require('../config/tornItemsCatalog');
+const { extractTradeEvents } = require('../utils/tradeParser');
+
+function getOrCreateInventoryEntry(itemMap, itemId, area) {
+  const info = getItemInfo(itemId, area);
+  if (!itemMap.has(info.name)) {
+    itemMap.set(info.name, {
+      item_id: itemId,
+      item_name: info.name,
+      country: info.country,
+      qty_bought: 0,
+      total_buy_cost: 0,
+      qty_sold: 0,
+      total_revenue: 0,
+      fees_paid: 0
+    });
+  }
+  return itemMap.get(info.name);
+}
 
 async function getAllInventoryItems(userId) {
   const result = await db.query(
@@ -18,10 +36,15 @@ async function rebuildInventoryFromArchivedLogs(userId) {
     await client.query('BEGIN');
 
     const res = await client.query(
-      `SELECT log_id, timestamp, title, data_payload
+      `SELECT log_id, timestamp, log_code, category, title, data_payload
        FROM archived_logs
        WHERE user_id = $1
-         AND (LOWER(title) LIKE '%buy%' OR LOWER(title) LIKE '%sell%')
+         AND (
+           LOWER(title) LIKE '%buy%'
+           OR LOWER(title) LIKE '%sell%'
+           OR log_code IN (4440, 4441, 4444, 4445)
+           OR LOWER(category) = 'trades'
+         )
        ORDER BY timestamp ASC`,
       [userId]
     );
@@ -38,20 +61,7 @@ async function rebuildInventoryFromArchivedLogs(userId) {
         const costTotal = parseFloat(data.cost_total || (data.cost_each ? data.cost_each * qty : 0)) || 0;
 
         if (itemId > 0 && qty > 0 && costTotal > 0) {
-          const info = getItemInfo(itemId, data.area);
-          if (!itemMap.has(info.name)) {
-            itemMap.set(info.name, {
-              item_id: itemId,
-              item_name: info.name,
-              country: info.country,
-              qty_bought: 0,
-              total_buy_cost: 0,
-              qty_sold: 0,
-              total_revenue: 0,
-              fees_paid: 0
-            });
-          }
-          const item = itemMap.get(info.name);
+          const item = getOrCreateInventoryEntry(itemMap, itemId, data.area);
           item.qty_bought += qty;
           item.total_buy_cost += costTotal;
         }
@@ -67,24 +77,31 @@ async function rebuildInventoryFromArchivedLogs(userId) {
           const qty = parseInt(it.qty, 10) || 0;
 
           if (itemId > 0 && qty > 0 && costTotal > 0) {
-            const info = getItemInfo(itemId);
-            if (!itemMap.has(info.name)) {
-              itemMap.set(info.name, {
-                item_id: itemId,
-                item_name: info.name,
-                country: info.country,
-                qty_bought: 0,
-                total_buy_cost: 0,
-                qty_sold: 0,
-                total_revenue: 0,
-                fees_paid: 0
-              });
-            }
-            const item = itemMap.get(info.name);
+            const item = getOrCreateInventoryEntry(itemMap, itemId);
             item.qty_sold += qty;
             item.total_revenue += costTotal;
             item.fees_paid += fee;
           }
+        }
+      }
+    }
+
+    const avgCostById = new Map();
+    for (const entry of itemMap.values()) {
+      if (entry.qty_bought > 0) {
+        avgCostById.set(entry.item_id, entry.total_buy_cost / entry.qty_bought);
+      }
+    }
+
+    for (const tradeEvent of extractTradeEvents(res.rows, avgCostById)) {
+      for (const it of tradeEvent.items) {
+        const item = getOrCreateInventoryEntry(itemMap, it.itemId);
+        if (tradeEvent.type === 'sale') {
+          item.qty_sold += it.qty;
+          item.total_revenue += it.amount;
+        } else if (tradeEvent.type === 'purchase') {
+          item.qty_bought += it.qty;
+          item.total_buy_cost += it.amount;
         }
       }
     }

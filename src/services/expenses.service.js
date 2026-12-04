@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getItemInfo } = require('../config/tornItemsCatalog');
+const { extractTradeEvents } = require('../utils/tradeParser');
 
 const SHOP_NAMES = {
   101: 'Super Store',
@@ -28,7 +29,8 @@ class ExpensesService {
       FROM archived_logs
       WHERE user_id = $1
         AND (
-          log_code IN (4201, 1112, 1225, 4200, 4500, 5010, 5920, 6001, 5320, 5970)
+          log_code IN (4201, 1112, 1225, 4200, 4500, 5010, 5920, 6001, 5320, 5970, 4440, 4441, 4444, 4445)
+          OR LOWER(category) = 'trades'
           OR LOWER(title) LIKE '%abroad buy%'
           OR LOWER(title) LIKE '%market buy%'
           OR LOWER(title) LIKE '%bazaar buy%'
@@ -52,6 +54,7 @@ class ExpensesService {
       market: { key: 'market', label: 'Item Market', spent: 0, count: 0, qty: 0 },
       npc: { key: 'npc', label: 'NPC Shops', spent: 0, count: 0, qty: 0 },
       points: { key: 'points', label: 'Points Market', spent: 0, count: 0, qty: 0 },
+      trade: { key: 'trade', label: 'Trades', spent: 0, count: 0, qty: 0 },
       operating: { key: 'operating', label: 'Upkeep & Tickets', spent: 0, count: 0, qty: 0 }
     };
 
@@ -106,6 +109,7 @@ class ExpensesService {
           market: 0,
           npc: 0,
           points: 0,
+          trade: 0,
           operating: 0,
           total: 0,
           count: 0
@@ -383,6 +387,33 @@ class ExpensesService {
       }
     }
 
+    // 10. Completed Trade Purchases (items incoming + money outgoing)
+    for (const tradeEvent of extractTradeEvents(res.rows)) {
+      if (tradeEvent.type !== 'purchase') continue;
+      for (const it of tradeEvent.items) {
+        const info = getItemInfo(it.itemId);
+        const unitCost = it.qty > 0 ? it.amount / it.qty : it.amount;
+        recordExpense({
+          log_id: `trade_${tradeEvent.tradeId}`,
+          timestamp: tradeEvent.timestamp,
+          channel: 'trade',
+          item_id: it.itemId,
+          item_name: info.name,
+          item_type: info.type,
+          source: tradeEvent.counterpartyId
+            ? `Trade #${tradeEvent.tradeId} (Player [${tradeEvent.counterpartyId}])`
+            : `Trade #${tradeEvent.tradeId}`,
+          country: info.country || 'Torn City',
+          quantity: it.qty,
+          cost_each: unitCost,
+          cost_total: it.amount,
+          is_item_purchase: true
+        });
+      }
+    }
+
+    transactions.sort((a, b) => b.timestamp - a.timestamp);
+
     const round2 = (v) => Math.round(v * 100) / 100;
 
     const totalSpent = Object.values(channelTotals).reduce((s, c) => s + c.spent, 0);
@@ -390,12 +421,14 @@ class ExpensesService {
       channelTotals.travel.spent +
       channelTotals.market.spent +
       channelTotals.npc.spent +
-      channelTotals.points.spent;
+      channelTotals.points.spent +
+      channelTotals.trade.spent;
     const totalItemsBought =
       channelTotals.travel.qty +
       channelTotals.market.qty +
       channelTotals.npc.qty +
-      channelTotals.points.qty;
+      channelTotals.points.qty +
+      channelTotals.trade.qty;
 
     const byChannel = Object.values(channelTotals).map((c) => ({
       ...c,
@@ -421,6 +454,7 @@ class ExpensesService {
         market: round2(d.market),
         npc: round2(d.npc),
         points: round2(d.points),
+        trade: round2(d.trade),
         operating: round2(d.operating),
         total: round2(d.total)
       }));
@@ -433,6 +467,7 @@ class ExpensesService {
         market_bazaar_spent: round2(channelTotals.market.spent),
         npc_shop_spent: round2(channelTotals.npc.spent),
         points_market_spent: round2(channelTotals.points.spent),
+        trade_spent: round2(channelTotals.trade.spent),
         operating_spent: round2(channelTotals.operating.spent),
         total_items_bought: totalItemsBought,
         transaction_count: transactions.length
