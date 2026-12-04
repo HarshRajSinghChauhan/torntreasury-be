@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { getItemInfo } = require('../config/tornItemsCatalog');
+const { extractTradeEvents } = require('../utils/tradeParser');
 
 function toUtcDateStr(unixSec) {
   return new Date(unixSec * 1000).toISOString().slice(0, 10);
@@ -63,22 +64,63 @@ class AnalyticsService {
       if (row.item_name) avgCostByName.set(row.item_name, avg);
     }
 
-    // Fetch all market/bazaar sell logs in the 7-day UTC window
+    // Fetch all market/bazaar sell logs and completed trade logs in the 7-day UTC window
     const logsRes = await db.query(
-      `SELECT timestamp, title, data_payload
+      `SELECT log_id, timestamp, log_code, category, title, data_payload
        FROM archived_logs
        WHERE user_id = $1
          AND timestamp >= $2
-         AND (LOWER(title) LIKE '%market sell%' OR LOWER(title) LIKE '%bazaar sell%')
+         AND (
+           LOWER(title) LIKE '%market sell%'
+           OR LOWER(title) LIKE '%bazaar sell%'
+           OR log_code IN (4440, 4441, 4444, 4445)
+           OR LOWER(category) = 'trades'
+         )
        ORDER BY timestamp ASC`,
-      [userId, sevenDaysStartSec]
+      [userId, sevenDaysStartSec - 60]
     );
 
     const todayItemsMap = new Map();
 
+    const recordSaleLine = (dayStr, dayBucket, { itemId, qty, rev, fee }) => {
+      const info = getItemInfo(itemId);
+      const avgBuyCost = avgCostById.get(itemId) ?? avgCostByName.get(info.name) ?? 0;
+      const cogs = qty * avgBuyCost;
+      const profit = rev - cogs - fee;
+
+      dayBucket.qty_sold += qty;
+      dayBucket.revenue += rev;
+      dayBucket.cogs += cogs;
+      dayBucket.fees += fee;
+      dayBucket.earnings += profit;
+
+      if (dayStr === todayStr) {
+        if (!todayItemsMap.has(info.name)) {
+          todayItemsMap.set(info.name, {
+            item_id: itemId,
+            item_name: info.name,
+            qty_sold: 0,
+            revenue: 0,
+            cogs: 0,
+            fees: 0,
+            profit: 0
+          });
+        }
+        const todayItem = todayItemsMap.get(info.name);
+        todayItem.qty_sold += qty;
+        todayItem.revenue += rev;
+        todayItem.cogs += cogs;
+        todayItem.fees += fee;
+        todayItem.profit += profit;
+      }
+    };
+
     for (const row of logsRes.rows) {
+      const titleLower = (row.title || '').toLowerCase();
+      if (!titleLower.includes('market sell') && !titleLower.includes('bazaar sell')) continue;
+
       const ts = parseInt(row.timestamp, 10);
-      if (!ts || isNaN(ts)) continue;
+      if (!ts || isNaN(ts) || ts < sevenDaysStartSec) continue;
       const dayStr = toUtcDateStr(ts);
       const dayBucket = dailyMap.get(dayStr);
       if (!dayBucket) continue;
@@ -102,39 +144,30 @@ class AnalyticsService {
         const qty = parseInt(it.qty, 10) || 0;
         if (itemId <= 0 || qty <= 0) continue;
 
-        const info = getItemInfo(itemId);
         const share = qty / totalQtyInLog;
-        const rev = totalCost * share;
-        const fee = totalFee * share;
-        const avgBuyCost = avgCostById.get(itemId) ?? avgCostByName.get(info.name) ?? 0;
-        const cogs = qty * avgBuyCost;
-        const profit = rev - cogs - fee;
+        recordSaleLine(dayStr, dayBucket, {
+          itemId,
+          qty,
+          rev: totalCost * share,
+          fee: totalFee * share
+        });
+      }
+    }
 
-        dayBucket.qty_sold += qty;
-        dayBucket.revenue += rev;
-        dayBucket.cogs += cogs;
-        dayBucket.fees += fee;
-        dayBucket.earnings += profit;
+    for (const tradeEvent of extractTradeEvents(logsRes.rows, avgCostById)) {
+      if (tradeEvent.type !== 'sale' || tradeEvent.timestamp < sevenDaysStartSec) continue;
+      const dayStr = toUtcDateStr(tradeEvent.timestamp);
+      const dayBucket = dailyMap.get(dayStr);
+      if (!dayBucket) continue;
 
-        if (dayStr === todayStr) {
-          if (!todayItemsMap.has(info.name)) {
-            todayItemsMap.set(info.name, {
-              item_id: itemId,
-              item_name: info.name,
-              qty_sold: 0,
-              revenue: 0,
-              cogs: 0,
-              fees: 0,
-              profit: 0
-            });
-          }
-          const todayItem = todayItemsMap.get(info.name);
-          todayItem.qty_sold += qty;
-          todayItem.revenue += rev;
-          todayItem.cogs += cogs;
-          todayItem.fees += fee;
-          todayItem.profit += profit;
-        }
+      dayBucket.transactions += 1;
+      for (const it of tradeEvent.items) {
+        recordSaleLine(dayStr, dayBucket, {
+          itemId: it.itemId,
+          qty: it.qty,
+          rev: it.amount,
+          fee: 0
+        });
       }
     }
 
