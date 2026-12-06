@@ -106,23 +106,25 @@ async function rebuildInventoryFromArchivedLogs(userId) {
       }
     }
 
-    // Strictly delete ONLY this user's rows
+    // Strictly delete ONLY this user's rows and re-insert in a single batch query
     await client.query('DELETE FROM inventory_items WHERE user_id = $1', [userId]);
 
-    for (const item of itemMap.values()) {
+    const itemsToInsert = Array.from(itemMap.values());
+    if (itemsToInsert.length > 0) {
       await client.query(
         `INSERT INTO inventory_items (user_id, item_id, item_name, country, qty_bought, total_buy_cost, qty_sold, total_revenue, fees_paid, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)`,
+         SELECT $1, *, CURRENT_TIMESTAMP
+         FROM UNNEST($2::int[], $3::varchar[], $4::varchar[], $5::int[], $6::numeric[], $7::int[], $8::numeric[], $9::numeric[])`,
         [
           userId,
-          item.item_id,
-          item.item_name,
-          item.country,
-          item.qty_bought,
-          item.total_buy_cost,
-          item.qty_sold,
-          item.total_revenue,
-          item.fees_paid
+          itemsToInsert.map((i) => i.item_id),
+          itemsToInsert.map((i) => i.item_name),
+          itemsToInsert.map((i) => i.country),
+          itemsToInsert.map((i) => i.qty_bought),
+          itemsToInsert.map((i) => i.total_buy_cost),
+          itemsToInsert.map((i) => i.qty_sold),
+          itemsToInsert.map((i) => i.total_revenue),
+          itemsToInsert.map((i) => i.fees_paid)
         ]
       );
     }

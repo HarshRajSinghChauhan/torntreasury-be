@@ -18,19 +18,23 @@ async function getArchivedLogs({ userId, limit = 50, category = null, offset = 0
 
 async function insertArchivedLogsBatch(userId, logsList) {
   if (!logsList || logsList.length === 0) return 0;
-  let insertedCount = 0;
 
-  for (const log of logsList) {
-    const res = await db.query(
-      `INSERT INTO archived_logs (user_id, log_id, timestamp, log_code, category, title, data_payload)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (user_id, log_id) DO NOTHING`,
-      [userId, log.log_id, log.timestamp, log.log_code, log.category, log.title, JSON.stringify(log.data_payload || {})]
-    );
-    if (res.rowCount > 0) insertedCount++;
-  }
+  const res = await db.query(
+    `INSERT INTO archived_logs (user_id, log_id, timestamp, log_code, category, title, data_payload)
+     SELECT $1, * FROM UNNEST($2::varchar[], $3::bigint[], $4::int[], $5::varchar[], $6::text[], $7::jsonb[])
+     ON CONFLICT (user_id, log_id) DO NOTHING`,
+    [
+      userId,
+      logsList.map((l) => String(l.log_id)),
+      logsList.map((l) => parseInt(l.timestamp, 10) || 0),
+      logsList.map((l) => parseInt(l.log_code, 10) || 0),
+      logsList.map((l) => String(l.category || 'General')),
+      logsList.map((l) => String(l.title || '')),
+      logsList.map((l) => JSON.stringify(l.data_payload || {}))
+    ]
+  );
 
-  return insertedCount;
+  return res.rowCount || 0;
 }
 
 async function getLatestLogTimestamp(userId) {

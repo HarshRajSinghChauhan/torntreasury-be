@@ -12,13 +12,13 @@ class SyncService {
   /**
    * Syncs a single user's Torn City data into PostgreSQL using their stored Torn API key.
    */
-  static async syncUser(userId) {
+  static async syncUser(userId, prefetchedApiKey = null) {
     if (!userId) {
       throw new Error('syncUser requires a valid userId');
     }
 
     const now = Math.floor(Date.now() / 1000);
-    const apiKey = await usersRepo.getDecryptedTornApiKey(userId);
+    const apiKey = prefetchedApiKey || await usersRepo.getDecryptedTornApiKey(userId);
 
     if (!apiKey || apiKey === 'DEMO_KEY_REPLACE_WITH_YOUR_KEY' || apiKey === 'YOUR_TORN_FULL_ACCESS_KEY') {
       return {
@@ -197,8 +197,9 @@ class SyncService {
       }
     }
 
+    let insertedLogsCount = 0;
     if (archivedLogsToInsert.length > 0) {
-      await logsRepo.insertArchivedLogsBatch(userId, archivedLogsToInsert);
+      insertedLogsCount = await logsRepo.insertArchivedLogsBatch(userId, archivedLogsToInsert);
     }
     if (muggingsToInsert.length > 0) {
       stats.muggings_added = await muggingsRepo.insertMuggingsBatch(userId, muggingsToInsert);
@@ -210,13 +211,25 @@ class SyncService {
       stats.cayman_logs_added = await caymanRepo.insertCaymanLogsBatch(userId, caymanLogsToInsert);
     }
 
-    try {
-      stats.inventory_updated = await inventoryRepo.rebuildInventoryFromArchivedLogs(userId);
-    } catch (invErr) {
-      console.error(`Failed to rebuild inventory ledger for user ${userId}:`, invErr);
-    }
+    const hasInventoryRelevantLogs = insertedLogsCount > 0 && archivedLogsToInsert.some((l) => {
+      const t = (l.title || '').toLowerCase();
+      const c = (l.category || '').toLowerCase();
+      const code = parseInt(l.log_code, 10);
+      return (
+        t.includes('buy') ||
+        t.includes('sell') ||
+        c === 'trades' ||
+        code === 4440 || code === 4441 || code === 4444 || code === 4445
+      );
+    });
 
-    const vaultSummary = await vaultRepo.getVaultSummary(userId);
+    if (hasInventoryRelevantLogs) {
+      try {
+        stats.inventory_updated = await inventoryRepo.rebuildInventoryFromArchivedLogs(userId);
+      } catch (invErr) {
+        console.error(`Failed to rebuild inventory ledger for user ${userId}:`, invErr);
+      }
+    }
 
     const networth = tornData.networth || {};
     const pocketMoney = parseFloat(networth.wallet !== undefined ? networth.wallet : (tornData.money_onhand || 0));
@@ -233,7 +246,13 @@ class SyncService {
     }
 
     const caymanBank = parseFloat(networth.cayman !== undefined ? networth.cayman : (tornData.cayman_bank || 0));
-    const factionVault = parseFloat(networth.vault !== undefined && parseFloat(networth.vault) > 0 ? networth.vault : vaultSummary.current_balance);
+    let factionVault = 0;
+    if (networth.vault !== undefined && parseFloat(networth.vault) > 0) {
+      factionVault = parseFloat(networth.vault);
+    } else {
+      const vaultSummary = await vaultRepo.getVaultSummary(userId);
+      factionVault = parseFloat(vaultSummary.current_balance);
+    }
     const pointsValue = parseFloat(networth.points !== undefined ? networth.points : (parseFloat(tornData.points || 0) * 45000));
     const casinoChips = parseFloat(networth.piggybank !== undefined ? networth.piggybank : (tornData.casino_chips || 0));
     const stockValue = parseFloat(networth.stockmarket !== undefined ? networth.stockmarket : (tornData.stock_networth || 0));
@@ -253,7 +272,9 @@ class SyncService {
       total_net_worth: totalNetWorth
     });
 
-    await bankService.reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now);
+    await bankService.reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now, {
+      logsChanged: insertedLogsCount > 0
+    });
 
     await usersRepo.updateLastSyncedAt(userId, now);
     console.log(`✅ Synchronization completed for user ${userId}:`, stats);
@@ -277,7 +298,7 @@ class SyncService {
     const results = [];
     for (const u of users) {
       try {
-        const res = await this.syncUser(u.id);
+        const res = await this.syncUser(u.id, u.apiKey);
         results.push({ user_id: u.id, email: u.email, status: res.status, stats: res.stats });
       } catch (err) {
         console.error(`❌ [Batch Sync] Failed for user ${u.email}:`, err.message);

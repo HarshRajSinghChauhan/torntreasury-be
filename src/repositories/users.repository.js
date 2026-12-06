@@ -2,6 +2,13 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { encryptSecret, decryptSecret, maskApiKey } = require('../utils/crypto');
 
+const USER_CACHE_TTL_MS = 60 * 1000;
+const userByIdCache = new Map();
+
+function invalidateUserCache(userId) {
+  if (userId) userByIdCache.delete(userId);
+}
+
 async function findByEmail(email) {
   const res = await db.query(
     `SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
@@ -11,11 +18,20 @@ async function findByEmail(email) {
 }
 
 async function findById(id) {
+  const cached = userByIdCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.row;
+  }
+
   const res = await db.query(
     `SELECT id, email, role, torn_api_key, last_synced_at, created_at, updated_at FROM users WHERE id = $1 LIMIT 1`,
     [id]
   );
-  return res.rows[0] || null;
+  const row = res.rows[0] || null;
+  if (row) {
+    userByIdCache.set(id, { row, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+  }
+  return row;
 }
 
 async function createUser({ email, passwordHash, tornApiKey = null, role = 'user' }) {
@@ -38,6 +54,7 @@ async function updateTornApiKey(userId, plainApiKey) {
      RETURNING id, email, role, torn_api_key, last_synced_at, created_at, updated_at`,
     [encryptedKey, userId]
   );
+  invalidateUserCache(userId);
   return res.rows[0] || null;
 }
 
@@ -67,6 +84,7 @@ async function updateLastSyncedAt(userId, timestamp) {
     `UPDATE users SET last_synced_at = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
     [timestamp, userId]
   );
+  invalidateUserCache(userId);
 }
 
 function sanitizeUser(userRow) {
