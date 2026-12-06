@@ -124,6 +124,63 @@ CREATE TABLE IF NOT EXISTS cayman_logs (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_cayman_logs_timestamp ON cayman_logs(timestamp DESC);
+
+-- 8. Ranked War Scoreboards
+CREATE TABLE IF NOT EXISTS ranked_wars (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    war_id INT NOT NULL,
+    user_faction_id INT,
+    user_faction_name VARCHAR(120),
+    enemy_faction_id INT,
+    enemy_faction_name VARCHAR(120),
+    user_score INT NOT NULL DEFAULT 0,
+    enemy_score INT NOT NULL DEFAULT 0,
+    user_chain INT NOT NULL DEFAULT 0,
+    enemy_chain INT NOT NULL DEFAULT 0,
+    target_score INT NOT NULL DEFAULT 0,
+    start_timestamp BIGINT NOT NULL,
+    end_timestamp BIGINT NOT NULL DEFAULT 0,
+    winner_faction_id INT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ranked_wars_user_war_unique UNIQUE (user_id, war_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ranked_wars_user_start ON ranked_wars(user_id, start_timestamp DESC);
+
+-- 9. War & Outside Attack Hits Telemetry
+CREATE TABLE IF NOT EXISTS war_hits (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    attack_id BIGINT NOT NULL,
+    attack_code VARCHAR(64),
+    timestamp_started BIGINT NOT NULL,
+    timestamp_ended BIGINT NOT NULL,
+    is_outgoing BOOLEAN NOT NULL,
+    attacker_id INT,
+    attacker_name VARCHAR(100),
+    attacker_faction_id INT,
+    attacker_faction_name VARCHAR(120),
+    defender_id INT,
+    defender_name VARCHAR(100),
+    defender_faction_id INT,
+    defender_faction_name VARCHAR(120),
+    result VARCHAR(40) NOT NULL,
+    is_ranked_war BOOLEAN NOT NULL DEFAULT FALSE,
+    is_raid BOOLEAN NOT NULL DEFAULT FALSE,
+    is_stealth BOOLEAN NOT NULL DEFAULT FALSE,
+    chain INT NOT NULL DEFAULT 0,
+    respect_gain NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    respect_loss NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    fair_fight NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    war_modifier NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    retaliation_modifier NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    group_modifier NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    overseas_modifier NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    chain_bonus_modifier NUMERIC(6, 2) NOT NULL DEFAULT 1,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT war_hits_user_attack_unique UNIQUE (user_id, attack_id)
+);
+CREATE INDEX IF NOT EXISTS idx_war_hits_user_ended ON war_hits(user_id, timestamp_ended DESC);
 `;
 
 const DATA_TABLES = [
