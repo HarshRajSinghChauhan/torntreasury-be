@@ -45,19 +45,24 @@ async function getMuggingsSummary(userId) {
 
 async function insertMuggingsBatch(userId, muggingsList) {
   if (!muggingsList || muggingsList.length === 0) return 0;
-  let insertedCount = 0;
 
-  for (const m of muggingsList) {
-    const res = await db.query(
-      `INSERT INTO muggings (user_id, log_id, timestamp, is_incoming, target_id, target_name, amount, is_stealth)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (user_id, log_id) DO NOTHING`,
-      [userId, m.log_id, m.timestamp, m.is_incoming, m.target_id || null, m.target_name || 'Anonymous', m.amount, m.is_stealth || false]
-    );
-    if (res.rowCount > 0) insertedCount++;
-  }
+  const res = await db.query(
+    `INSERT INTO muggings (user_id, log_id, timestamp, is_incoming, target_id, target_name, amount, is_stealth)
+     SELECT $1, * FROM UNNEST($2::varchar[], $3::bigint[], $4::boolean[], $5::int[], $6::varchar[], $7::numeric[], $8::boolean[])
+     ON CONFLICT (user_id, log_id) DO NOTHING`,
+    [
+      userId,
+      muggingsList.map((m) => String(m.log_id)),
+      muggingsList.map((m) => parseInt(m.timestamp, 10) || 0),
+      muggingsList.map((m) => Boolean(m.is_incoming)),
+      muggingsList.map((m) => (m.target_id !== undefined && m.target_id !== null ? parseInt(m.target_id, 10) : null)),
+      muggingsList.map((m) => String(m.target_name || 'Anonymous')),
+      muggingsList.map((m) => parseFloat(m.amount) || 0),
+      muggingsList.map((m) => Boolean(m.is_stealth))
+    ]
+  );
 
-  return insertedCount;
+  return res.rowCount || 0;
 }
 
 module.exports = {

@@ -46,10 +46,29 @@ class BankService {
    * Reconciles Torn City Bank live state against exact Bank invest (5450) / withdraw (5451) logs.
    * Torn's city_bank.amount & networth.bank return the matured payout (worth), not the deposited principal.
    */
-  static async reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now) {
+  static async reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now, { logsChanged = false } = {}) {
+    const existingActive = await bankRepo.getActiveInvestment(userId);
+
     if (!cityBankAmount || cityBankAmount <= 0) {
-      await bankRepo.closeActiveInvestments(userId, now);
+      if (existingActive) {
+        await bankRepo.closeActiveInvestments(userId, now);
+      }
       return null;
+    }
+
+    const estimatedMaturity = now + cityBankTimeLeft;
+
+    // Fast path: if existing active record already matches live Torn state and no new logs arrived, skip extra queries/writes
+    if (existingActive && !logsChanged) {
+      const existingMaturity = parseInt(existingActive.maturity_timestamp, 10);
+      const existingWorth = parseFloat(existingActive.principal) + parseFloat(existingActive.expected_profit);
+      const worthMatches = Math.abs(Math.round(existingWorth) - Math.round(cityBankAmount)) <= 5;
+      const maturityMatches = Math.abs(existingMaturity - estimatedMaturity) <= 180 ||
+        (cityBankTimeLeft === 0 && existingMaturity <= now + 60);
+
+      if (worthMatches && maturityMatches) {
+        return existingActive;
+      }
     }
 
     const bankLogs = await bankRepo.getRecentBankLogs(userId);
@@ -70,7 +89,7 @@ class BankService {
       const maturityTs = investTs + durationSec;
 
       const worthMatches = loggedWorth > 0 && Math.abs(Math.round(loggedWorth) - Math.round(cityBankAmount)) <= 5;
-      const maturityMatches = Math.abs(maturityTs - (now + cityBankTimeLeft)) <= 180;
+      const maturityMatches = Math.abs(maturityTs - estimatedMaturity) <= 180;
 
       if (!withdrawAfterInvest && loggedPrincipal > 0 && (worthMatches || maturityMatches)) {
         const durationDays = Math.max(1, Math.round(durationSec / 86400));
@@ -79,6 +98,16 @@ class BankService {
         const interestRate = loggedPercent > 0
           ? loggedPercent
           : Math.round(((expectedProfit / loggedPrincipal) * 100) * 1000) / 1000;
+
+        if (
+          existingActive &&
+          parseInt(existingActive.started_timestamp, 10) === investTs &&
+          parseInt(existingActive.maturity_timestamp, 10) === maturityTs &&
+          parseFloat(existingActive.principal) === loggedPrincipal &&
+          parseFloat(existingActive.expected_profit) === expectedProfit
+        ) {
+          return existingActive;
+        }
 
         return await bankRepo.saveBankInvestment(userId, {
           started_timestamp: investTs,
@@ -94,9 +123,6 @@ class BankService {
     }
 
     // Fallback when no matching 5450 Bank invest log is archived: treat cityBankAmount as matured worth
-    const existingActive = await bankRepo.getActiveInvestment(userId);
-    const estimatedMaturity = now + cityBankTimeLeft;
-
     if (existingActive) {
       const existingMaturity = parseInt(existingActive.maturity_timestamp, 10);
       const existingWorth = parseFloat(existingActive.principal) + parseFloat(existingActive.expected_profit);
@@ -104,9 +130,12 @@ class BankService {
         (cityBankTimeLeft === 0 && Math.abs(Math.round(existingWorth) - Math.round(cityBankAmount)) <= 5);
 
       if (sameTerm) {
+        if (Math.abs(existingMaturity - estimatedMaturity) <= 180 || cityBankTimeLeft === 0) {
+          return existingActive;
+        }
         return await bankRepo.saveBankInvestment(userId, {
           started_timestamp: parseInt(existingActive.started_timestamp, 10),
-          maturity_timestamp: cityBankTimeLeft > 0 ? estimatedMaturity : existingMaturity,
+          maturity_timestamp: estimatedMaturity,
           duration_days: parseInt(existingActive.duration_days, 10),
           principal: parseFloat(existingActive.principal),
           interest_rate: parseFloat(existingActive.interest_rate),

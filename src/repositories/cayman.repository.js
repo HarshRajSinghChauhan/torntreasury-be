@@ -9,31 +9,31 @@ async function getCaymanLogs({ userId, limit = 50 } = {}) {
 }
 
 async function getCaymanSummary(userId) {
-  const totals = await db.query(`
+  const res = await db.query(`
+    WITH totals AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
+        COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
+      FROM cayman_logs
+      WHERE user_id = $1
+    )
     SELECT
-      COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
-      COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
-    FROM cayman_logs
-    WHERE user_id = $1
+      t.total_deposited,
+      t.total_withdrawn,
+      (SELECT cayman_bank FROM asset_snapshots WHERE user_id = $1 ORDER BY timestamp DESC, id DESC LIMIT 1) AS snap_balance,
+      (SELECT balance_after FROM cayman_logs WHERE user_id = $1 AND balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1) AS log_balance
+    FROM totals t
   `, [userId]);
 
-  const totalDeposited = parseFloat(totals.rows[0].total_deposited);
-  const totalWithdrawn = parseFloat(totals.rows[0].total_withdrawn);
-
-  const snapshotRes = await db.query(
-    `SELECT cayman_bank FROM asset_snapshots WHERE user_id = $1 ORDER BY timestamp DESC, id DESC LIMIT 1`,
-    [userId]
-  );
-  const latestLogRes = await db.query(
-    `SELECT balance_after FROM cayman_logs WHERE user_id = $1 AND balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1`,
-    [userId]
-  );
+  const row = res.rows[0];
+  const totalDeposited = parseFloat(row.total_deposited);
+  const totalWithdrawn = parseFloat(row.total_withdrawn);
 
   let currentBalance = totalDeposited - totalWithdrawn;
-  if (snapshotRes.rows.length > 0 && snapshotRes.rows[0].cayman_bank !== null) {
-    currentBalance = parseFloat(snapshotRes.rows[0].cayman_bank);
-  } else if (latestLogRes.rows.length > 0) {
-    currentBalance = parseFloat(latestLogRes.rows[0].balance_after);
+  if (row.snap_balance !== null && row.snap_balance !== undefined) {
+    currentBalance = parseFloat(row.snap_balance);
+  } else if (row.log_balance !== null && row.log_balance !== undefined) {
+    currentBalance = parseFloat(row.log_balance);
   }
 
   return {
@@ -46,26 +46,22 @@ async function getCaymanSummary(userId) {
 
 async function insertCaymanLogsBatch(userId, logsList) {
   if (!logsList || logsList.length === 0) return 0;
-  let insertedCount = 0;
 
-  for (const entry of logsList) {
-    const res = await db.query(
-      `INSERT INTO cayman_logs (user_id, log_id, timestamp, action_type, amount, balance_after)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (user_id, log_id) DO NOTHING`,
-      [
-        userId,
-        entry.log_id,
-        entry.timestamp,
-        entry.action_type,
-        entry.amount,
-        entry.balance_after !== undefined ? entry.balance_after : null
-      ]
-    );
-    if (res.rowCount > 0) insertedCount++;
-  }
+  const res = await db.query(
+    `INSERT INTO cayman_logs (user_id, log_id, timestamp, action_type, amount, balance_after)
+     SELECT $1, * FROM UNNEST($2::varchar[], $3::bigint[], $4::varchar[], $5::numeric[], $6::numeric[])
+     ON CONFLICT (user_id, log_id) DO NOTHING`,
+    [
+      userId,
+      logsList.map((entry) => String(entry.log_id)),
+      logsList.map((entry) => parseInt(entry.timestamp, 10) || 0),
+      logsList.map((entry) => String(entry.action_type)),
+      logsList.map((entry) => parseFloat(entry.amount) || 0),
+      logsList.map((entry) => (entry.balance_after !== undefined && entry.balance_after !== null ? parseFloat(entry.balance_after) : null))
+    ]
+  );
 
-  return insertedCount;
+  return res.rowCount || 0;
 }
 
 async function backfillFromArchivedLogs(userId) {

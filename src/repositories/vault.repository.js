@@ -9,42 +9,44 @@ async function getVaultLogs({ userId, limit = 50 }) {
 }
 
 async function getVaultSummary(userId) {
-  const totals = await db.query(`
+  const res = await db.query(`
+    WITH totals AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
+        COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
+      FROM faction_vault_logs
+      WHERE user_id = $1
+    ),
+    anchor AS (
+      SELECT balance_after, timestamp
+      FROM faction_vault_logs
+      WHERE user_id = $1 AND balance_after IS NOT NULL
+      ORDER BY timestamp DESC, id DESC
+      LIMIT 1
+    ),
+    post_anchor AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN f.action_type = 'deposit' THEN f.amount ELSE 0 END), 0) AS post_deposits,
+        COALESCE(SUM(CASE WHEN f.action_type = 'withdrawal' THEN f.amount ELSE 0 END), 0) AS post_withdrawals
+      FROM faction_vault_logs f
+      CROSS JOIN anchor a
+      WHERE f.user_id = $1 AND f.timestamp > a.timestamp
+    )
     SELECT
-      COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
-      COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn
-    FROM faction_vault_logs
-    WHERE user_id = $1
+      t.total_deposited,
+      t.total_withdrawn,
+      (SELECT balance_after FROM anchor) AS anchor_balance,
+      COALESCE((SELECT post_deposits FROM post_anchor), 0) AS post_deposits,
+      COALESCE((SELECT post_withdrawals FROM post_anchor), 0) AS post_withdrawals
+    FROM totals t
   `, [userId]);
 
-  const totalDeposited = parseFloat(totals.rows[0].total_deposited);
-  const totalWithdrawn = parseFloat(totals.rows[0].total_withdrawn);
-
-  const anchorRow = await db.query(
-    `SELECT * FROM faction_vault_logs WHERE user_id = $1 AND balance_after IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1`,
-    [userId]
-  );
-
-  let currentBalance = totalDeposited - totalWithdrawn;
-
-  if (anchorRow.rows.length > 0) {
-    const anchor = anchorRow.rows[0];
-    const anchorBalance = parseFloat(anchor.balance_after);
-    const anchorTimestamp = anchor.timestamp;
-
-    const postAnchor = await db.query(
-      `SELECT
-         COALESCE(SUM(CASE WHEN action_type = 'deposit' THEN amount ELSE 0 END), 0) AS post_deposits,
-         COALESCE(SUM(CASE WHEN action_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS post_withdrawals
-       FROM faction_vault_logs
-       WHERE user_id = $1 AND timestamp > $2`,
-      [userId, anchorTimestamp]
-    );
-
-    const postDeposits = parseFloat(postAnchor.rows[0].post_deposits);
-    const postWithdrawals = parseFloat(postAnchor.rows[0].post_withdrawals);
-    currentBalance = anchorBalance + postDeposits - postWithdrawals;
-  }
+  const row = res.rows[0];
+  const totalDeposited = parseFloat(row.total_deposited);
+  const totalWithdrawn = parseFloat(row.total_withdrawn);
+  const currentBalance = row.anchor_balance !== null
+    ? parseFloat(row.anchor_balance) + parseFloat(row.post_deposits) - parseFloat(row.post_withdrawals)
+    : totalDeposited - totalWithdrawn;
 
   return {
     current_balance: currentBalance,
@@ -82,19 +84,22 @@ async function setVaultBalance(userId, newBalance) {
 
 async function insertVaultLogsBatch(userId, logsList) {
   if (!logsList || logsList.length === 0) return 0;
-  let insertedCount = 0;
 
-  for (const v of logsList) {
-    const res = await db.query(
-      `INSERT INTO faction_vault_logs (user_id, log_id, timestamp, action_type, amount, balance_after)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (user_id, log_id) DO NOTHING`,
-      [userId, v.log_id, v.timestamp, v.action_type, v.amount, v.balance_after || null]
-    );
-    if (res.rowCount > 0) insertedCount++;
-  }
+  const res = await db.query(
+    `INSERT INTO faction_vault_logs (user_id, log_id, timestamp, action_type, amount, balance_after)
+     SELECT $1, * FROM UNNEST($2::varchar[], $3::bigint[], $4::varchar[], $5::numeric[], $6::numeric[])
+     ON CONFLICT (user_id, log_id) DO NOTHING`,
+    [
+      userId,
+      logsList.map((v) => String(v.log_id)),
+      logsList.map((v) => parseInt(v.timestamp, 10) || 0),
+      logsList.map((v) => String(v.action_type)),
+      logsList.map((v) => parseFloat(v.amount) || 0),
+      logsList.map((v) => (v.balance_after !== undefined && v.balance_after !== null ? parseFloat(v.balance_after) : null))
+    ]
+  );
 
-  return insertedCount;
+  return res.rowCount || 0;
 }
 
 module.exports = {
