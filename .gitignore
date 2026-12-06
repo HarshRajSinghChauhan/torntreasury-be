@@ -69,3 +69,9 @@ jspm_packages/
 # Windows files
 Thumbs.db
 Desktop.ini
+
+# Local database backups (contain user accounts and encrypted keys)
+backups/
+*.sql
+*.dump
+*.json.gz
