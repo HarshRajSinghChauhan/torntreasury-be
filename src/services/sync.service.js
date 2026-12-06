@@ -7,6 +7,7 @@ const logsRepo = require('../repositories/logs.repository');
 const vaultRepo = require('../repositories/vault.repository');
 const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
+const warRepo = require('../repositories/war.repository');
 
 class SyncService {
   /**
@@ -30,8 +31,11 @@ class SyncService {
     }
 
     console.log(`🔄 Syncing TornTreasury data for user ${userId}...`);
-    const lastRegisteredTimestamp = await logsRepo.getLatestLogTimestamp(userId);
-    const apiResult = await tornApiService.fetchUserData(apiKey, lastRegisteredTimestamp, userId);
+    const [lastRegisteredTimestamp, lastAttackTimestamp] = await Promise.all([
+      logsRepo.getLatestLogTimestamp(userId),
+      warRepo.getLatestHitTimestamp(userId)
+    ]);
+    const apiResult = await tornApiService.fetchUserData(apiKey, lastRegisteredTimestamp, userId, lastAttackTimestamp);
 
     if (apiResult.isMock || !apiResult.data) {
       return {
@@ -48,6 +52,7 @@ class SyncService {
       muggings_added: 0,
       vault_logs_added: 0,
       cayman_logs_added: 0,
+      war_hits_added: 0,
       inventory_updated: 0
     };
 
@@ -209,6 +214,84 @@ class SyncService {
     }
     if (caymanLogsToInsert.length > 0) {
       stats.cayman_logs_added = await caymanRepo.insertCaymanLogsBatch(userId, caymanLogsToInsert);
+    }
+
+    // Persist complete Torn attack & Ranked War telemetry
+    const rawAttacks = tornData.attacks || {};
+    const playerId = parseInt(tornData.player_id, 10) || 0;
+    const warHitsToInsert = Object.entries(rawAttacks).map(([attackId, a]) => {
+      const attackerId = a.attacker_id ? parseInt(a.attacker_id, 10) : null;
+      const mods = a.modifiers || {};
+      return {
+        attack_id: attackId,
+        attack_code: a.code || '',
+        timestamp_started: a.timestamp_started || a.timestamp_ended || 0,
+        timestamp_ended: a.timestamp_ended || a.timestamp_started || 0,
+        is_outgoing: Boolean(playerId && attackerId === playerId),
+        attacker_id: attackerId,
+        attacker_name: a.attacker_name || '',
+        attacker_faction_id: a.attacker_faction || 0,
+        attacker_faction_name: a.attacker_factionname || '',
+        defender_id: a.defender_id ? parseInt(a.defender_id, 10) : null,
+        defender_name: a.defender_name || '',
+        defender_faction_id: a.defender_faction || 0,
+        defender_faction_name: a.defender_factionname || '',
+        result: a.result || 'Attacked',
+        is_ranked_war: Boolean(a.ranked_war),
+        is_raid: Boolean(a.raid),
+        is_stealth: Boolean(a.stealthed),
+        chain: a.chain || 0,
+        respect_gain: a.respect_gain !== undefined ? a.respect_gain : (a.respect || 0),
+        respect_loss: a.respect_loss || 0,
+        fair_fight: mods.fair_fight !== undefined ? mods.fair_fight : 1,
+        war_modifier: mods.war !== undefined ? mods.war : 1,
+        retaliation_modifier: mods.retaliation !== undefined ? mods.retaliation : 1,
+        group_modifier: mods.group_attack !== undefined ? mods.group_attack : 1,
+        overseas_modifier: mods.overseas !== undefined ? mods.overseas : 1,
+        chain_bonus_modifier: mods.chain_bonus !== undefined ? mods.chain_bonus : 1
+      };
+    });
+
+    if (warHitsToInsert.length > 0) {
+      stats.war_hits_added = await warRepo.insertWarHitsBatch(userId, warHitsToInsert);
+    }
+
+    const factionData = tornData.faction_war_data;
+    if (factionData) {
+      const mergedWars = {
+        ...(factionData.rankedwars || {}),
+        ...(factionData.ranked_wars || {})
+      };
+      const userFactionId = parseInt(factionData.ID || tornData.faction?.faction_id, 10) || null;
+      const warsToUpsert = Object.entries(mergedWars).map(([warId, rw]) => {
+        const factionsMap = rw.factions || {};
+        const factionIds = Object.keys(factionsMap).map((id) => parseInt(id, 10));
+        const myFid = userFactionId && factionsMap[userFactionId] ? userFactionId : factionIds[0];
+        const enemyFid = factionIds.find((id) => id !== myFid) || null;
+        const myFaction = myFid ? factionsMap[myFid] : null;
+        const enemyFaction = enemyFid ? factionsMap[enemyFid] : null;
+        const warMeta = rw.war || {};
+
+        return {
+          war_id: warId,
+          user_faction_id: myFid,
+          user_faction_name: myFaction?.name || '',
+          enemy_faction_id: enemyFid,
+          enemy_faction_name: enemyFaction?.name || '',
+          user_score: myFaction?.score || 0,
+          enemy_score: enemyFaction?.score || 0,
+          user_chain: myFaction?.chain || 0,
+          enemy_chain: enemyFaction?.chain || 0,
+          target_score: warMeta.target || 0,
+          start_timestamp: warMeta.start || 0,
+          end_timestamp: warMeta.end || 0,
+          winner_faction_id: warMeta.winner || 0
+        };
+      });
+
+      if (warsToUpsert.length > 0) {
+        await warRepo.upsertRankedWarsBatch(userId, warsToUpsert);
+      }
     }
 
     const hasInventoryRelevantLogs = insertedLogsCount > 0 && archivedLogsToInsert.some((l) => {

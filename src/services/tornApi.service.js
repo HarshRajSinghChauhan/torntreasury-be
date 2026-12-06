@@ -68,12 +68,20 @@ class TornApiService {
   }
 
   /**
-   * Fetches all logs since fromTimestamp (inclusive), paginating backwards if >100 actions occurred.
+   * Shared backward pagination helper for Torn user selections (`log`, `attacks`) capped at 100 entries/page.
    */
-  static async fetchLogsSince(apiKey, fromTimestamp = null, userId = 'global', maxPages = 5) {
+  static async fetchPaginatedUserSelection({
+    apiKey,
+    selection,
+    dataKey,
+    getTimestamp,
+    fromTimestamp = null,
+    userId = 'global',
+    maxPages = 15
+  }) {
     if (!apiKey) return {};
 
-    const collectedLogs = {};
+    const collected = {};
     const now = Math.floor(Date.now() / 1000);
     let currentTo = now;
     let page = 0;
@@ -82,7 +90,7 @@ class TornApiService {
       page++;
       RateLimitTracker.recordCall(null, userId);
 
-      let url = `https://api.torn.com/user/?selections=log&to=${currentTo}&key=${apiKey}`;
+      let url = `https://api.torn.com/user/?selections=${selection}&to=${currentTo}&key=${apiKey}`;
       if (fromTimestamp) {
         url += `&from=${fromTimestamp}`;
       }
@@ -91,40 +99,73 @@ class TornApiService {
       RateLimitTracker.recordCall(res.headers, userId);
       const json = await res.json();
       if (json.error) {
-        console.error(`Error fetching logs since ${fromTimestamp} for user ${userId}: ${json.error.error}`);
+        console.error(`Error fetching ${selection} since ${fromTimestamp} for user ${userId}: ${json.error.error}`);
         break;
       }
 
-      const logs = json.log || {};
-      const entries = Object.entries(logs);
+      const batch = json[dataKey] || {};
+      const entries = Object.entries(batch);
       if (entries.length === 0) break;
 
       let minTs = Infinity;
       let newCount = 0;
 
       for (const [id, entry] of entries) {
-        if (!collectedLogs[id]) {
-          collectedLogs[id] = entry;
+        if (!collected[id]) {
+          collected[id] = entry;
           newCount++;
         }
-        if (entry.timestamp < minTs) minTs = entry.timestamp;
+        const ts = getTimestamp(entry);
+        if (ts > 0 && ts < minTs) minTs = ts;
       }
 
       if (entries.length < 100) break;
       if (fromTimestamp && minTs <= fromTimestamp) break;
-      if (newCount === 0) break;
+      if (newCount === 0 || minTs === Infinity) break;
 
       currentTo = minTs - 1;
       await new Promise(r => setTimeout(r, 400));
     }
 
-    return collectedLogs;
+    return collected;
   }
 
   /**
-   * Fetches user financial, net worth, log, and attack data from Torn API using the user's API key.
+   * Fetches all logs since fromTimestamp (with a 10s overlap buffer), paginating backwards if >100 actions occurred.
    */
-  static async fetchUserData(apiKey, fromTimestamp = null, userId = 'global') {
+  static async fetchLogsSince(apiKey, fromTimestamp = null, userId = 'global', maxPages = 15) {
+    const safeFrom = fromTimestamp ? Math.max(0, parseInt(fromTimestamp, 10) - 10) : null;
+    return this.fetchPaginatedUserSelection({
+      apiKey,
+      selection: 'log',
+      dataKey: 'log',
+      getTimestamp: (e) => parseInt(e.timestamp, 10) || 0,
+      fromTimestamp: safeFrom,
+      userId,
+      maxPages
+    });
+  }
+
+  /**
+   * Fetches all attack records since fromTimestamp (with a 120s overlap buffer) so no war/outside hits are missed.
+   */
+  static async fetchAttacksSince(apiKey, fromTimestamp = null, userId = 'global', maxPages = 20) {
+    const safeFrom = fromTimestamp ? Math.max(0, parseInt(fromTimestamp, 10) - 120) : null;
+    return this.fetchPaginatedUserSelection({
+      apiKey,
+      selection: 'attacks',
+      dataKey: 'attacks',
+      getTimestamp: (e) => parseInt(e.timestamp_ended || e.timestamp_started, 10) || 0,
+      fromTimestamp: safeFrom,
+      userId,
+      maxPages
+    });
+  }
+
+  /**
+   * Fetches user financial, net worth, log, attack, and faction ranked war data from Torn API.
+   */
+  static async fetchUserData(apiKey, fromTimestamp = null, userId = 'global', attacksFromTimestamp = null) {
     if (!apiKey || apiKey === 'DEMO_KEY_REPLACE_WITH_YOUR_KEY' || apiKey === 'YOUR_TORN_FULL_ACCESS_KEY') {
       return {
         isMock: true,
@@ -137,32 +178,34 @@ class TornApiService {
       RateLimitTracker.recordCall(null, userId);
       RateLimitTracker.recordCall(null, userId);
 
-      const [moneyRes, attacksRes] = await Promise.all([
-        fetch(`https://api.torn.com/user/?selections=money,networth,basic&key=${apiKey}`, {
+      const [moneyRes, factionRes] = await Promise.all([
+        fetch(`https://api.torn.com/user/?selections=money,networth,basic,profile&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
         }),
-        fetch(`https://api.torn.com/user/?selections=attacks&key=${apiKey}`, {
+        fetch(`https://api.torn.com/faction/?selections=basic,rankedwars&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
-        })
+        }).catch(() => null)
       ]);
 
       RateLimitTracker.recordCall(moneyRes.headers, userId);
 
-      const [moneyData, attacksData] = await Promise.all([
-        moneyRes.json(),
-        attacksRes.json()
-      ]);
+      const moneyData = await moneyRes.json();
+      const factionData = factionRes ? await factionRes.json().catch(() => null) : null;
 
       if (moneyData.error) {
         throw new Error(`Torn API Error code ${moneyData.error.code}: ${moneyData.error.error}`);
       }
 
-      const logData = await this.fetchLogsSince(apiKey, fromTimestamp, userId);
+      const [logData, attacksData] = await Promise.all([
+        this.fetchLogsSince(apiKey, fromTimestamp, userId, 15),
+        this.fetchAttacksSince(apiKey, attacksFromTimestamp, userId, attacksFromTimestamp ? 10 : 20)
+      ]);
 
       const combined = {
         ...moneyData,
-        attacks: attacksData.attacks || {},
+        attacks: attacksData || {},
         log: logData || {},
+        faction_war_data: (factionData && !factionData.error) ? factionData : null,
         player_id: moneyData.player_id
       };
 
