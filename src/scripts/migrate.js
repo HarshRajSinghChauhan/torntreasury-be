@@ -181,6 +181,18 @@ CREATE TABLE IF NOT EXISTS war_hits (
     CONSTRAINT war_hits_user_attack_unique UNIQUE (user_id, attack_id)
 );
 CREATE INDEX IF NOT EXISTS idx_war_hits_user_ended ON war_hits(user_id, timestamp_ended DESC);
+
+-- 10. User Addiction & Job Points State
+CREATE TABLE IF NOT EXISTS user_addiction_state (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    company_name VARCHAR(150) DEFAULT '',
+    company_type INT NOT NULL DEFAULT 0,
+    company_job_points INT NOT NULL DEFAULT 0,
+    faction_toleration_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
+    merit_mitigation_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
+    custom_mitigation_pct NUMERIC(5, 2),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 const DATA_TABLES = [

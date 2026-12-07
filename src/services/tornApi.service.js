@@ -179,7 +179,7 @@ class TornApiService {
       RateLimitTracker.recordCall(null, userId);
 
       const [moneyRes, factionRes] = await Promise.all([
-        fetch(`https://api.torn.com/user/?selections=money,networth,basic,profile&key=${apiKey}`, {
+        fetch(`https://api.torn.com/user/?selections=money,networth,basic,profile,perks,merits,jobpoints&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
         }),
         fetch(`https://api.torn.com/faction/?selections=basic,rankedwars&key=${apiKey}`, {
