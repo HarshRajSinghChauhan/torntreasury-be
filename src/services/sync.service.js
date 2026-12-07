@@ -8,6 +8,7 @@ const vaultRepo = require('../repositories/vault.repository');
 const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 const warRepo = require('../repositories/war.repository');
+const addictionRepo = require('../repositories/addiction.repository');
 
 class SyncService {
   /**
@@ -358,6 +359,38 @@ class SyncService {
     await bankService.reconcileInvestmentFromSync(userId, cityBankAmount, cityBankTimeLeft, now, {
       logsChanged: insertedLogsCount > 0
     });
+
+    // Persist live company job points, faction toleration %, and addiction mitigation merits
+    try {
+      const job = tornData.job || {};
+      const companyType = parseInt(job.company_type, 10) || 0;
+      const companiesJp = tornData.jobpoints?.companies || {};
+      const companyEntry = companyType ? companiesJp[String(companyType)] : null;
+      const companyJobPoints = parseInt(companyEntry?.jobpoints, 10) || 0;
+      const companyName = job.company_name || companyEntry?.name || '';
+
+      const factionPerks = Array.isArray(tornData.faction_perks) ? tornData.faction_perks : [];
+      let factionTolerationPct = 0;
+      for (const perk of factionPerks) {
+        const m = String(perk).match(/(\d+(?:\.\d+)?)%\s*.*?(?:addiction|side\s*effects)/i);
+        if (m) {
+          factionTolerationPct += parseFloat(m[1]) || 0;
+        }
+      }
+
+      const meritLevel = parseInt(tornData.merits?.['Addiction Mitigation'], 10) || 0;
+      const meritMitigationPct = meritLevel * 2;
+
+      await addictionRepo.upsertAddictionState(userId, {
+        company_name: companyName,
+        company_type: companyType,
+        company_job_points: companyJobPoints,
+        faction_toleration_pct: factionTolerationPct,
+        merit_mitigation_pct: meritMitigationPct
+      });
+    } catch (addErr) {
+      console.error(`Failed to update addiction state for user ${userId}:`, addErr.message);
+    }
 
     await usersRepo.updateLastSyncedAt(userId, now);
     console.log(`✅ Synchronization completed for user ${userId}:`, stats);
