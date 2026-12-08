@@ -371,22 +371,31 @@ class SyncService {
 
       const factionPerks = Array.isArray(tornData.faction_perks) ? tornData.faction_perks : [];
       let factionTolerationPct = 0;
+      let rehabCostDiscountPct = 0;
       for (const perk of factionPerks) {
-        const m = String(perk).match(/(\d+(?:\.\d+)?)%\s*.*?(?:addiction|side\s*effects)/i);
+        const perkStr = String(perk);
+        const m = perkStr.match(/(\d+(?:\.\d+)?)%\s*.*?(?:addiction|side\s*effects)/i);
         if (m) {
           factionTolerationPct += parseFloat(m[1]) || 0;
+        }
+        const rm = perkStr.match(/(\d+(?:\.\d+)?)%\s*.*?rehab/i) || perkStr.match(/rehab.*?(\d+(?:\.\d+)?)%/i);
+        if (rm) {
+          rehabCostDiscountPct += parseFloat(rm[1]) || 0;
         }
       }
 
       const meritLevel = parseInt(tornData.merits?.['Addiction Mitigation'], 10) || 0;
       const meritMitigationPct = meritLevel * 2;
+      const lifetimeRehabs = parseInt(tornData.personalstats?.rehabs, 10) || 0;
 
       await addictionRepo.upsertAddictionState(userId, {
         company_name: companyName,
         company_type: companyType,
         company_job_points: companyJobPoints,
         faction_toleration_pct: factionTolerationPct,
-        merit_mitigation_pct: meritMitigationPct
+        merit_mitigation_pct: meritMitigationPct,
+        lifetime_rehabs: lifetimeRehabs,
+        rehab_cost_discount_pct: Math.min(20, Math.max(0, rehabCostDiscountPct))
       });
     } catch (addErr) {
       console.error(`Failed to update addiction state for user ${userId}:`, addErr.message);

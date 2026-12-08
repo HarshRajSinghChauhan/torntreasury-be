@@ -11,8 +11,16 @@ async function getAddictionOverview(req, res, next) {
 
 async function updateMitigation(req, res, next) {
   try {
-    const { custom_mitigation_pct } = req.body;
-    const data = await addictionService.updateMitigationSetting(req.user.id, custom_mitigation_pct);
+    const {
+      custom_mitigation_pct,
+      planned_xan_per_day,
+      rehab_threshold_ap
+    } = req.body;
+    const data = await addictionService.updateSettings(req.user.id, {
+      custom_mitigation_pct,
+      planned_xan_per_day,
+      rehab_threshold_ap
+    });
     res.json({ success: true, data });
   } catch (err) {
     next(err);

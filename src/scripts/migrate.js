@@ -191,6 +191,10 @@ CREATE TABLE IF NOT EXISTS user_addiction_state (
     faction_toleration_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
     merit_mitigation_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
     custom_mitigation_pct NUMERIC(5, 2),
+    lifetime_rehabs INT NOT NULL DEFAULT 0,
+    rehab_cost_discount_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
+    planned_xan_per_day INT NOT NULL DEFAULT 2,
+    rehab_threshold_ap INT NOT NULL DEFAULT 100,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 `;
@@ -230,6 +234,12 @@ async function runMigration() {
 
     // Ensure items_value exists on asset_snapshots
     await client.query(`ALTER TABLE asset_snapshots ADD COLUMN IF NOT EXISTS items_value NUMERIC(16, 2) NOT NULL DEFAULT 0`);
+
+    // Ensure rehab planner columns exist on user_addiction_state
+    await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS lifetime_rehabs INT NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS rehab_cost_discount_pct NUMERIC(5, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS planned_xan_per_day INT NOT NULL DEFAULT 2`);
+    await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS rehab_threshold_ap INT NOT NULL DEFAULT 100`);
 
     // Ensure owner account exists with UUID and bcrypt hashed password
     let ownerRes = await client.query(`SELECT id, torn_api_key FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`, [OWNER_EMAIL]);
