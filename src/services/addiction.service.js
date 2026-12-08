@@ -25,10 +25,160 @@ const DRUG_BASE_AP = {
 const DAILY_DECAY_AP = 20;
 const DECAY_UTC_HOUR = 3;
 const DECAY_UTC_MINUTE = 30;
+const REHAB_BASE_COST = 250000;
+const REHAB_BASE_COST_PER_AP = 2857;
+const REHAB_DECAY_PER_SESSION = 12.85;
 
 function calcDrugAp(baseAp, mitigationPct) {
   if (!baseAp || baseAp <= 0) return 0;
   return Math.max(1, Math.floor(baseAp * (1 - mitigationPct / 100)));
+}
+
+function calcRehabSessionAp(lifetimeRehabIndex) {
+  const costPerAp = REHAB_BASE_COST_PER_AP + REHAB_DECAY_PER_SESSION * Math.max(0, lifetimeRehabIndex);
+  return Math.max(1, Math.round(REHAB_BASE_COST / costPerAp));
+}
+
+function inferLifetimeRehabs(state, events) {
+  const syncedRehabs = parseInt(state?.lifetime_rehabs || 0, 10) || 0;
+  if (syncedRehabs > 0) {
+    return { lifetimeRehabs: syncedRehabs, source: 'personalstats' };
+  }
+
+  // Fallback calibration from synced 6005 rehab logs when personalstats hasn't synced yet
+  for (const ev of events) {
+    if (ev.type === 'rehab' && ev.rehab_times > 0 && ev.ap_delta < 0) {
+      const avgApPerSession = Math.abs(ev.ap_delta) / ev.rehab_times;
+      if (avgApPerSession > 0) {
+        const estimatedCostPerAp = REHAB_BASE_COST / avgApPerSession;
+        const estRehabs = Math.max(0, Math.round((estimatedCostPerAp - REHAB_BASE_COST_PER_AP) / REHAB_DECAY_PER_SESSION));
+        return { lifetimeRehabs: estRehabs, source: 'log_calibrated' };
+      }
+    }
+  }
+
+  return { lifetimeRehabs: 0, source: 'default_estimate' };
+}
+
+function simulateRehabPlan(startAp, startLifetimeRehabs, sessionCost, thresholdAp = 100) {
+  const ap0 = Math.max(0, Math.round(startAp));
+  const steps = [];
+  let rem = ap0;
+  let totalCost = 0;
+
+  for (let session = 1; session <= 250 && rem > 0; session++) {
+    const idx = startLifetimeRehabs + session - 1;
+    const capacity = calcRehabSessionAp(idx);
+    const removed = Math.min(rem, capacity);
+    rem = Math.max(0, rem - removed);
+    totalCost += sessionCost;
+    steps.push({
+      session,
+      ap_removed: removed,
+      session_capacity: capacity,
+      ap_after: rem,
+      total_cost: totalCost
+    });
+  }
+
+  const pickPlan = (predicate) => {
+    if (ap0 === 0) {
+      return { sessions: 0, ap_after: 0, total_cost: 0 };
+    }
+    const found = steps.find(predicate) || steps[steps.length - 1];
+    return found
+      ? { sessions: found.session, ap_after: found.ap_after, total_cost: found.total_cost }
+      : { sessions: 0, ap_after: ap0, total_cost: 0 };
+  };
+
+  return {
+    start_ap: ap0,
+    next_session_ap: calcRehabSessionAp(startLifetimeRehabs),
+    session_cost: sessionCost,
+    smart_clear: ap0 <= DAILY_DECAY_AP
+      ? { sessions: 0, ap_after: ap0, total_cost: 0 }
+      : pickPlan((s) => s.ap_after <= DAILY_DECAY_AP),
+    below_threshold: ap0 < thresholdAp
+      ? { sessions: 0, ap_after: ap0, total_cost: 0 }
+      : pickPlan((s) => s.ap_after < thresholdAp),
+    full_clear: pickPlan((s) => s.ap_after === 0),
+    steps: steps.slice(0, 12)
+  };
+}
+
+function projectXanaxScenario({
+  currentAp,
+  nowSec,
+  nextDecayTs,
+  xanaxTakenToday,
+  xanaxAp,
+  targetPerDay,
+  lifetimeRehabs,
+  sessionCost,
+  thresholdAp,
+  dailyJpSpend = 0
+}) {
+  const remainingToday = Math.max(0, targetPerDay - xanaxTakenToday);
+  const nowDate = new Date(nowSec * 1000);
+  const todayUtcEndSec = Math.floor(
+    Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate(), 23, 59, 59) / 1000
+  );
+  const decayPendingToday = nextDecayTs <= todayUtcEndSec;
+
+  const netDailyAp = targetPerDay * xanaxAp - DAILY_DECAY_AP - dailyJpSpend;
+
+  // Simulate Day 0 (rest of today) + Days 1..60
+  let ap = currentAp;
+  let totalDosesPlanned = 0;
+  let thresholdHit = null;
+  const horizon7ApAfter = [];
+
+  const evalStep = (dayOffset, dosesAdded, decayApplied) => {
+    if (decayApplied) {
+      ap = Math.max(0, ap - DAILY_DECAY_AP - dailyJpSpend);
+    }
+    if (dosesAdded > 0) {
+      ap += dosesAdded * xanaxAp;
+      totalDosesPlanned += dosesAdded;
+    }
+    const dayDate = new Date((nowSec + dayOffset * 86400) * 1000).toISOString().slice(0, 10);
+    if (dayOffset <= 7) {
+      horizon7ApAfter.push({ day: dayOffset, date: dayDate, ap });
+    }
+    if (!thresholdHit && ap >= thresholdAp) {
+      thresholdHit = {
+        days_until: dayOffset,
+        date: dayDate,
+        projected_ap: ap,
+        doses_remaining_from_now: totalDosesPlanned,
+        rehab: simulateRehabPlan(ap, lifetimeRehabs, sessionCost, thresholdAp)
+      };
+    }
+  };
+
+  // Day 0: only remaining Xanax for today + today's 03:30 decay if not yet passed
+  evalStep(0, remainingToday, decayPendingToday);
+
+  for (let d = 1; d <= 60; d++) {
+    evalStep(d, targetPerDay, true);
+  }
+
+  const day7Entry = horizon7ApAfter[horizon7ApAfter.length - 1] || { ap };
+
+  return {
+    xan_per_day: targetPerDay,
+    xan_taken_today: xanaxTakenToday,
+    xan_remaining_today: remainingToday,
+    daily_drug_ap: targetPerDay * xanaxAp,
+    net_daily_ap: netDailyAp,
+    sustainable: netDailyAp <= 0 && currentAp < thresholdAp,
+    already_at_or_above_threshold: currentAp >= thresholdAp,
+    next_rehab: thresholdHit,
+    day_7: {
+      projected_ap: day7Entry.ap,
+      rehab: simulateRehabPlan(day7Entry.ap, lifetimeRehabs, sessionCost, thresholdAp)
+    }
+  };
 }
 
 function getDailyDecayTicks(startSec, endSec) {
@@ -221,19 +371,38 @@ function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
         is_anchor: newAddiction !== null
       });
       recordDay(ts, ap, 0, jpUsed);
-    } else if (title.toLowerCase().includes('rehab')) {
+    } else if (code === 6005 || title.toLowerCase().includes('rehab')) {
       const prevAp = ap;
-      // If Torn rehab log appears, approximate drop or mark rehab event
-      const reduced = parseInt(payload.addiction_reduced || 0, 10);
-      ap = reduced > 0 ? Math.max(0, ap - reduced) : 0;
+      const pctReduced = parseFloat(payload.addiction);
+      const reducedAbs = parseInt(payload.addiction_reduced || 0, 10);
+
+      if (!isNaN(pctReduced) && pctReduced > 0) {
+        const clampedPct = Math.min(100, pctReduced);
+        ap = clampedPct >= 100 ? 0 : Math.max(0, Math.round(prevAp * (1 - clampedPct / 100)));
+      } else if (reducedAbs > 0) {
+        ap = Math.max(0, prevAp - reducedAbs);
+      } else {
+        ap = 0;
+      }
+
+      const rehabTimes = parseInt(payload.rehab_times || 0, 10);
+      const rehabCost = parseInt(payload.cost || 0, 10);
+      const detailParts = [];
+      if (rehabTimes > 0) detailParts.push(`${rehabTimes} session${rehabTimes === 1 ? '' : 's'}`);
+      if (!isNaN(pctReduced) && pctReduced > 0) detailParts.push(`-${pctReduced}% AP`);
+      else if (reducedAbs > 0) detailParts.push(`-${reducedAbs} AP`);
+
       events.push({
         id: log_id,
         timestamp: ts,
         type: 'rehab',
         label: 'Switzerland Rehab',
-        detail: title,
+        detail: detailParts.length > 0 ? detailParts.join(' • ') : title,
         ap_delta: -(prevAp - ap),
-        ap_after: ap
+        ap_after: ap,
+        rehab_times: rehabTimes,
+        pct_reduced: !isNaN(pctReduced) ? pctReduced : null,
+        cost: rehabCost
       });
       recordDay(ts, ap, 0, 0);
     }
@@ -353,6 +522,61 @@ class AddictionService {
       /flower\s*shop|cruise\s*line|nightclub/i.test(companyName) ||
       hasAnchors;
 
+    // Today's (UTC/TCT) Xanax and Ecstasy intake from logs
+    const todayUtcStr = nowDate.toISOString().slice(0, 10);
+    const last7DaysStartStr = new Date(todayUtcMs - 6 * 86400 * 1000).toISOString().slice(0, 10);
+    let xanaxTakenToday = 0;
+    let ecstasyTakenToday = 0;
+    let xanaxLast7dCount = 0;
+    let lastRehabEvent = null;
+
+    for (const ev of sim.events) {
+      if (!lastRehabEvent && ev.type === 'rehab') {
+        lastRehabEvent = {
+          timestamp: ev.timestamp,
+          rehab_times: ev.rehab_times || 0,
+          pct_reduced: ev.pct_reduced,
+          ap_cleared: Math.abs(ev.ap_delta || 0),
+          cost: ev.cost || 0
+        };
+      }
+      if (ev.type === 'drug' || ev.type === 'overdose') {
+        const evDayStr = new Date(ev.timestamp * 1000).toISOString().slice(0, 10);
+        const isXanax = ev.label.startsWith('Xanax');
+        const isEcstasy = ev.label.startsWith('Ecstasy');
+        if (evDayStr === todayUtcStr) {
+          if (isXanax) xanaxTakenToday += 1;
+          if (isEcstasy) ecstasyTakenToday += 1;
+        }
+        if (evDayStr >= last7DaysStartStr && isXanax) {
+          xanaxLast7dCount += 1;
+        }
+      }
+    }
+
+    const xanaxApRate = calcDrugAp(35, effectiveMitigationPct);
+    const plannedXanPerDay = Math.min(3, Math.max(1, parseInt(state?.planned_xan_per_day, 10) || 2));
+    const rehabThresholdAp = Math.min(300, Math.max(20, parseInt(state?.rehab_threshold_ap, 10) || 100));
+    const rehabCostDiscountPct = parseFloat(state?.rehab_cost_discount_pct || 0);
+    const sessionCost = Math.round(REHAB_BASE_COST * (1 - Math.min(20, Math.max(0, rehabCostDiscountPct)) / 100));
+    const { lifetimeRehabs, source: rehabCountSource } = inferLifetimeRehabs(state, sim.events);
+
+    const rehabNow = simulateRehabPlan(sim.currentAp, lifetimeRehabs, sessionCost, rehabThresholdAp);
+    const scenarioOptions = [1, 2, 3].map((n) =>
+      projectXanaxScenario({
+        currentAp: sim.currentAp,
+        nowSec,
+        nextDecayTs,
+        xanaxTakenToday,
+        xanaxAp: xanaxApRate,
+        targetPerDay: n,
+        lifetimeRehabs,
+        sessionCost,
+        thresholdAp: rehabThresholdAp
+      })
+    );
+    const activeScenario = scenarioOptions.find((s) => s.xan_per_day === plannedXanPerDay) || scenarioOptions[1];
+
     return {
       current_ap: sim.currentAp,
       effective_mitigation_pct: effectiveMitigationPct,
@@ -366,7 +590,7 @@ class AddictionService {
       },
       last_anchor: sim.lastAnchor,
       drug_rates: {
-        xanax: calcDrugAp(35, effectiveMitigationPct),
+        xanax: xanaxApRate,
         ecstasy: calcDrugAp(20, effectiveMitigationPct),
         cannabis: calcDrugAp(1, effectiveMitigationPct),
         daily_decay: DAILY_DECAY_AP,
@@ -395,15 +619,37 @@ class AddictionService {
         net_daily_ap_after_decay: netDailyApAfterDecay,
         recommended_daily_jp: Math.max(0, Math.ceil(avgDailyApGain7d - DAILY_DECAY_AP))
       },
+      rehab_planner: {
+        planned_xan_per_day: plannedXanPerDay,
+        rehab_threshold_ap: rehabThresholdAp,
+        today_tct_date: todayUtcStr,
+        xanax_taken_today: xanaxTakenToday,
+        ecstasy_taken_today: ecstasyTakenToday,
+        xanax_remaining_today: Math.max(0, plannedXanPerDay - xanaxTakenToday),
+        avg_daily_xanax_7d: Math.round((xanaxLast7dCount / 7) * 10) / 10,
+        lifetime_rehabs: lifetimeRehabs,
+        rehab_count_source: rehabCountSource,
+        rehab_cost_discount_pct: rehabCostDiscountPct,
+        session_cost: sessionCost,
+        ap_per_session: rehabNow.next_session_ap,
+        last_rehab: lastRehabEvent,
+        now: rehabNow,
+        active_plan: activeScenario,
+        scenarios: scenarioOptions
+      },
       stats: sim.stats,
       daily_series: dailySeries,
       events: sim.events.slice(0, 60)
     };
   }
 
-  static async updateMitigationSetting(userId, customPct) {
-    await addictionRepo.setCustomMitigation(userId, customPct);
+  static async updateSettings(userId, settings) {
+    await addictionRepo.updateAddictionSettings(userId, settings);
     return await this.getOverview(userId);
+  }
+
+  static async updateMitigationSetting(userId, customPct) {
+    return await this.updateSettings(userId, { custom_mitigation_pct: customPct });
   }
 }
 
