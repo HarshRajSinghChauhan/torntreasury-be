@@ -31,7 +31,7 @@ const REHAB_DECAY_PER_SESSION = 12.85;
 
 function calcDrugAp(baseAp, mitigationPct) {
   if (!baseAp || baseAp <= 0) return 0;
-  return Math.max(1, Math.floor(baseAp * (1 - mitigationPct / 100)));
+  return Math.max(1, Math.round(baseAp * (1 - mitigationPct / 100)));
 }
 
 function calcRehabSessionAp(lifetimeRehabIndex) {
@@ -218,7 +218,7 @@ function getNextDecayTimestamp(nowSec) {
   return Math.floor(nextMs / 1000);
 }
 
-function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
+function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true, forceOverrideMitigation = false) {
   if (!logs || logs.length === 0) {
     return {
       currentAp: 0,
@@ -258,7 +258,10 @@ function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
       log_id: r.log_id,
       code: parseInt(r.log_code, 10),
       title: r.title || '',
-      payload
+      payload,
+      applied_mitigation_pct: r.applied_mitigation_pct !== null && r.applied_mitigation_pct !== undefined
+        ? parseFloat(r.applied_mitigation_pct)
+        : null
     });
   }
   timeline.sort((a, b) => a.ts - b.ts);
@@ -311,11 +314,19 @@ function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
       continue;
     }
 
-    const { code, payload, title, ts, log_id } = item;
+    const { code, payload, title, ts, log_id, applied_mitigation_pct } = item;
     const drugMeta = DRUG_BASE_AP[code];
 
     if (drugMeta) {
-      const apGain = calcDrugAp(drugMeta.baseAp, mitigationPct);
+      const hasFactionOnLog = payload.faction === undefined || Number(payload.faction) !== 0;
+      let logMitigationPct = mitigationPct;
+      if (!hasFactionOnLog) {
+        logMitigationPct = 0;
+      } else if (!forceOverrideMitigation && applied_mitigation_pct !== null && !isNaN(applied_mitigation_pct)) {
+        logMitigationPct = applied_mitigation_pct;
+      }
+
+      const apGain = calcDrugAp(drugMeta.baseAp, logMitigationPct);
       ap += apGain;
       stats.total_ap_gained += apGain;
 
@@ -330,7 +341,9 @@ function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
         timestamp: ts,
         type: drugMeta.isOd ? 'overdose' : 'drug',
         label: drugMeta.name,
-        detail: `Base +${drugMeta.baseAp} AP`,
+        detail: hasFactionOnLog
+          ? `Base +${drugMeta.baseAp} AP`
+          : `Base +${drugMeta.baseAp} AP (No faction)`,
         ap_delta: apGain,
         ap_after: ap
       });
@@ -423,10 +436,8 @@ function simulateTimeline(logs, nowSec, mitigationPct, snapToAnchors = true) {
 function calibrateMitigationFromAnchors(logs, nowSec) {
   let bestPct = 0;
   let bestErr = Infinity;
-  // Evaluate standard 5% increments (and 2% merit increments) preferring 0% on ties
-  const candidates = [0, 2, 4, 6, 8, 10, 12, 14, 15, 16, 18, 20, 22, 24, 25, 26, 28, 30, 32, 34, 35, 36, 38, 40, 42, 44, 45, 46, 48, 50];
-  for (const pct of candidates) {
-    const sim = simulateTimeline(logs, nowSec, pct, false);
+  for (let pct = 0; pct <= 50; pct++) {
+    const sim = simulateTimeline(logs, nowSec, pct, false, true);
     if (sim.anchorCount > 0 && sim.anchorError < bestErr) {
       bestErr = sim.anchorError;
       bestPct = pct;
@@ -458,8 +469,9 @@ class AddictionService {
     if (customPct !== null && !isNaN(customPct)) {
       effectiveMitigationPct = customPct;
       calibrationSource = 'manual';
-    } else if (factionPct + meritPct > 0) {
-      effectiveMitigationPct = Math.min(50, factionPct + meritPct);
+    } else if (factionPct > 0) {
+      // Only faction drug addiction gain reduction lowers AP gained per drug (merits only reduce penalties)
+      effectiveMitigationPct = Math.min(50, factionPct);
       calibrationSource = 'live_perks';
     } else if (hasAnchors) {
       const { bestPct } = calibrateMitigationFromAnchors(logs, nowSec);
@@ -467,7 +479,7 @@ class AddictionService {
       calibrationSource = 'anchor_calibrated';
     }
 
-    const sim = simulateTimeline(logs, nowSec, effectiveMitigationPct, true);
+    const sim = simulateTimeline(logs, nowSec, effectiveMitigationPct, true, customPct !== null && !isNaN(customPct));
 
     // Build chronological 14-day daily chart series ending today
     const nowDate = new Date(nowSec * 1000);

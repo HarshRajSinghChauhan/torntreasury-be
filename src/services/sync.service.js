@@ -48,6 +48,28 @@ class SyncService {
     }
 
     const tornData = apiResult.data;
+
+    // Extract faction addiction gain reduction & rehab discount before archiving drug logs
+    const factionPerks = Array.isArray(tornData.faction_perks) ? tornData.faction_perks : [];
+    let factionTolerationPct = 0;
+    let rehabCostDiscountPct = 0;
+    for (const perk of factionPerks) {
+      const perkStr = String(perk);
+      // Only "drug addiction gain reduction" reduces AP gained per drug; "mitigation and side effects" only reduces penalties
+      if (/addiction\s+gain\s+reduction/i.test(perkStr) || /reduces?\s+drug\s+addiction(?:\s+gain)?\s+by/i.test(perkStr)) {
+        const m = perkStr.match(/(\d+(?:\.\d+)?)%/);
+        if (m) {
+          factionTolerationPct += parseFloat(m[1]) || 0;
+        }
+      }
+      const rm = perkStr.match(/(\d+(?:\.\d+)?)%\s*.*?rehab/i) || perkStr.match(/rehab.*?(\d+(?:\.\d+)?)%/i);
+      if (rm) {
+        rehabCostDiscountPct += parseFloat(rm[1]) || 0;
+      }
+    }
+    factionTolerationPct = Math.min(50, Math.max(0, factionTolerationPct));
+    rehabCostDiscountPct = Math.min(20, Math.max(0, rehabCostDiscountPct));
+
     const stats = {
       logs_processed: 0,
       muggings_added: 0,
@@ -65,13 +87,18 @@ class SyncService {
 
     for (const [logId, entry] of Object.entries(rawLogs)) {
       stats.logs_processed++;
+      const entryLogCode = parseInt(entry.log, 10) || 0;
+      const isDrugLog = entry.category === 'Drugs' || (entryLogCode >= 2200 && entryLogCode <= 2299);
+      const hasFactionOnLog = entry.data?.faction === undefined || Number(entry.data.faction) !== 0;
+
       archivedLogsToInsert.push({
         log_id: String(logId),
         timestamp: entry.timestamp,
-        log_code: entry.log || 0,
+        log_code: entryLogCode,
         category: entry.category || 'General',
         title: entry.title || '',
-        data_payload: entry.data || {}
+        data_payload: entry.data || {},
+        applied_mitigation_pct: isDrugLog ? (hasFactionOnLog ? factionTolerationPct : 0) : null
       });
 
       const logCode = parseInt(entry.log, 10);
@@ -369,21 +396,6 @@ class SyncService {
       const companyJobPoints = parseInt(companyEntry?.jobpoints, 10) || 0;
       const companyName = job.company_name || companyEntry?.name || '';
 
-      const factionPerks = Array.isArray(tornData.faction_perks) ? tornData.faction_perks : [];
-      let factionTolerationPct = 0;
-      let rehabCostDiscountPct = 0;
-      for (const perk of factionPerks) {
-        const perkStr = String(perk);
-        const m = perkStr.match(/(\d+(?:\.\d+)?)%\s*.*?(?:addiction|side\s*effects)/i);
-        if (m) {
-          factionTolerationPct += parseFloat(m[1]) || 0;
-        }
-        const rm = perkStr.match(/(\d+(?:\.\d+)?)%\s*.*?rehab/i) || perkStr.match(/rehab.*?(\d+(?:\.\d+)?)%/i);
-        if (rm) {
-          rehabCostDiscountPct += parseFloat(rm[1]) || 0;
-        }
-      }
-
       const meritLevel = parseInt(tornData.merits?.['Addiction Mitigation'], 10) || 0;
       const meritMitigationPct = meritLevel * 2;
       const lifetimeRehabs = parseInt(tornData.personalstats?.rehabs, 10) || 0;
@@ -395,7 +407,7 @@ class SyncService {
         faction_toleration_pct: factionTolerationPct,
         merit_mitigation_pct: meritMitigationPct,
         lifetime_rehabs: lifetimeRehabs,
-        rehab_cost_discount_pct: Math.min(20, Math.max(0, rehabCostDiscountPct))
+        rehab_cost_discount_pct: rehabCostDiscountPct
       });
     } catch (addErr) {
       console.error(`Failed to update addiction state for user ${userId}:`, addErr.message);
