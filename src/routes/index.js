@@ -13,6 +13,7 @@ const analyticsRoutes = require('./analytics.routes');
 const expensesRoutes = require('./expenses.routes');
 const warRoutes = require('./war.routes');
 const addictionRoutes = require('./addiction.routes');
+const transfersRoutes = require('./transfers.routes');
 const syncRoutes = require('./sync.routes');
 const logsRoutes = require('./logs.routes');
 const settingsRoutes = require('./settings.routes');
@@ -34,6 +35,7 @@ router.use('/analytics', requireAuth, analyticsRoutes);
 router.use('/expenses', requireAuth, expensesRoutes);
 router.use('/war', requireAuth, warRoutes);
 router.use('/addiction', requireAuth, addictionRoutes);
+router.use('/transfers', requireAuth, transfersRoutes);
 router.use('/logs', requireAuth, logsRoutes);
 router.use('/settings', requireAuth, settingsRoutes);
 

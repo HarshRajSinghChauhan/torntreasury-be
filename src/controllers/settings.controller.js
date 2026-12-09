@@ -57,6 +57,7 @@ class SettingsController {
       await db.query(`DELETE FROM muggings WHERE user_id = $1 AND log_id LIKE 'mug_%'`, [userId]);
       await db.query(`DELETE FROM faction_vault_logs WHERE user_id = $1 AND log_id LIKE 'vault_%'`, [userId]);
       await db.query(`DELETE FROM archived_logs WHERE user_id = $1 AND log_id LIKE 'log_%'`, [userId]);
+      await db.query(`DELETE FROM player_transfer_comments WHERE user_id = $1 AND log_id LIKE 'log_%'`, [userId]).catch(() => {});
       await db.query(`DELETE FROM inventory_items WHERE user_id = $1`, [userId]);
 
       const syncResult = await syncService.syncUser(userId);

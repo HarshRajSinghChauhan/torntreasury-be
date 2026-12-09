@@ -197,6 +197,24 @@ CREATE TABLE IF NOT EXISTS user_addiction_state (
     rehab_threshold_ap INT NOT NULL DEFAULT 100,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 11. Player-to-Player Transfer User Comments
+CREATE TABLE IF NOT EXISTS player_transfer_comments (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    log_id VARCHAR(64) NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT player_transfer_comments_user_log_unique UNIQUE (user_id, log_id)
+);
+CREATE INDEX IF NOT EXISTS idx_player_transfer_comments_user ON player_transfer_comments(user_id);
+
+-- 12. Shared Torn Player Name Cache
+CREATE TABLE IF NOT EXISTS torn_player_cache (
+    player_id INT PRIMARY KEY,
+    player_name VARCHAR(100) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 const DATA_TABLES = [
