@@ -78,7 +78,7 @@ async function setCustomMitigation(userId, customPct) {
 
 async function getAddictionLogs(userId) {
   const res = await db.query(
-    `SELECT log_id, timestamp, log_code, category, title, data_payload
+    `SELECT log_id, timestamp, log_code, category, title, data_payload, applied_mitigation_pct
      FROM archived_logs
      WHERE user_id = $1
        AND (

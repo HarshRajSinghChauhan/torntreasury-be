@@ -235,6 +235,9 @@ async function runMigration() {
     // Ensure items_value exists on asset_snapshots
     await client.query(`ALTER TABLE asset_snapshots ADD COLUMN IF NOT EXISTS items_value NUMERIC(16, 2) NOT NULL DEFAULT 0`);
 
+    // Ensure applied_mitigation_pct exists on archived_logs so future perk upgrades don't rewrite historical drug AP
+    await client.query(`ALTER TABLE archived_logs ADD COLUMN IF NOT EXISTS applied_mitigation_pct NUMERIC(5, 2)`);
+
     // Ensure rehab planner columns exist on user_addiction_state
     await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS lifetime_rehabs INT NOT NULL DEFAULT 0`);
     await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS rehab_cost_discount_pct NUMERIC(5, 2) NOT NULL DEFAULT 0`);
