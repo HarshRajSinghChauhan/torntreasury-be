@@ -9,6 +9,7 @@ const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 const warRepo = require('../repositories/war.repository');
 const addictionRepo = require('../repositories/addiction.repository');
+const transfersRepo = require('../repositories/transfers.repository');
 
 class SyncService {
   /**
@@ -411,6 +412,25 @@ class SyncService {
       });
     } catch (addErr) {
       console.error(`Failed to update addiction state for user ${userId}:`, addErr.message);
+    }
+
+    // Resolve uncached player names for direct money transfers (4800 / 4810) safely within rate limits
+    try {
+      const uncachedIds = await transfersRepo.getUncachedTransferPlayerIds(userId, 10);
+      if (uncachedIds.length > 0) {
+        const resolved = [];
+        for (const pid of uncachedIds) {
+          const rl = tornApiService.getRateLimitStatus(userId);
+          if (rl.remaining <= 20) break;
+          const info = await tornApiService.fetchPlayerBasic(apiKey, pid, userId).catch(() => null);
+          if (info) resolved.push(info);
+        }
+        if (resolved.length > 0) {
+          await transfersRepo.upsertPlayerNames(resolved);
+        }
+      }
+    } catch (transferNameErr) {
+      console.error(`Failed to resolve transfer player names for user ${userId}:`, transferNameErr.message);
     }
 
     await usersRepo.updateLastSyncedAt(userId, now);

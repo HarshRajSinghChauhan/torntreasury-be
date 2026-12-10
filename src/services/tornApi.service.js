@@ -218,6 +218,28 @@ class TornApiService {
       throw err;
     }
   }
+
+  /**
+   * Fetches basic profile info (player_id, name) for a Torn player ID, respecting rate limits.
+   */
+  static async fetchPlayerBasic(apiKey, targetPlayerId, userId = 'global') {
+    const pid = parseInt(targetPlayerId, 10);
+    if (!apiKey || !pid || pid <= 0) return null;
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/user/${pid}?selections=basic&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    const json = await res.json();
+    if (json.error || !json.name) return null;
+
+    return {
+      player_id: parseInt(json.player_id, 10) || pid,
+      player_name: String(json.name)
+    };
+  }
 }
 
 module.exports = TornApiService;

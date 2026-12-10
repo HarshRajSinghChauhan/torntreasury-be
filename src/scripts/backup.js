@@ -13,7 +13,9 @@ const BACKUP_TABLES = [
   'inventory_items',
   'cayman_logs',
   'ranked_wars',
-  'war_hits'
+  'war_hits',
+  'player_transfer_comments',
+  'torn_player_cache'
 ];
 
 async function runBackup() {
