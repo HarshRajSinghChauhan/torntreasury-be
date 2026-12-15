@@ -177,12 +177,16 @@ class TornApiService {
     try {
       RateLimitTracker.recordCall(null, userId);
       RateLimitTracker.recordCall(null, userId);
+      RateLimitTracker.recordCall(null, userId);
 
-      const [moneyRes, factionRes] = await Promise.all([
+      const [moneyRes, factionRes, propertiesRes] = await Promise.all([
         fetch(`https://api.torn.com/user/?selections=money,networth,basic,profile,perks,merits,jobpoints,personalstats&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
         }),
         fetch(`https://api.torn.com/faction/?selections=basic,rankedwars&key=${apiKey}`, {
+          headers: { 'User-Agent': 'TornTreasury/1.0' }
+        }).catch(() => null),
+        fetch(`https://api.torn.com/user/?selections=properties&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
         }).catch(() => null)
       ]);
@@ -191,6 +195,7 @@ class TornApiService {
 
       const moneyData = await moneyRes.json();
       const factionData = factionRes ? await factionRes.json().catch(() => null) : null;
+      const propertiesData = propertiesRes ? await propertiesRes.json().catch(() => null) : null;
 
       if (moneyData.error) {
         throw new Error(`Torn API Error code ${moneyData.error.code}: ${moneyData.error.error}`);
@@ -206,6 +211,7 @@ class TornApiService {
         attacks: attacksData || {},
         log: logData || {},
         faction_war_data: (factionData && !factionData.error) ? factionData : null,
+        properties_data: (propertiesData && !propertiesData.error) ? (propertiesData.properties || {}) : null,
         player_id: moneyData.player_id
       };
 
@@ -239,6 +245,37 @@ class TornApiService {
       player_id: parseInt(json.player_id, 10) || pid,
       player_name: String(json.name)
     };
+  }
+
+  /**
+   * Fetches Torn City's global property type catalog (`torn/?selections=properties`).
+   */
+  static async fetchPropertyCatalog(apiKey, userId = 'global') {
+    if (!apiKey) return [];
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/torn/?selections=properties&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    const json = await res.json();
+    if (json.error || !json.properties) return [];
+
+    const list = [];
+    for (const [idStr, prop] of Object.entries(json.properties)) {
+      const typeId = parseInt(idStr, 10);
+      if (!isNaN(typeId) && prop?.name) {
+        list.push({
+          property_type: typeId,
+          name: String(prop.name),
+          cost: parseFloat(prop.cost) || 0,
+          happy: parseInt(prop.happy, 10) || 0,
+          base_upkeep: parseFloat(prop.upkeep) || 0
+        });
+      }
+    }
+    return list;
   }
 }
 

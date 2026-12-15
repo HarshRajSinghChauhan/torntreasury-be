@@ -15,8 +15,17 @@ const BACKUP_TABLES = [
   'ranked_wars',
   'war_hits',
   'player_transfer_comments',
-  'torn_player_cache'
+  'torn_player_cache',
+  'torn_property_catalog',
+  'user_properties_state'
 ];
+
+const TABLE_ORDER_BY = {
+  users: 'created_at ASC, id ASC',
+  torn_player_cache: 'player_id ASC',
+  torn_property_catalog: 'property_type ASC',
+  user_properties_state: 'user_id ASC'
+};
 
 async function runBackup() {
   const customOut = process.argv[2];
@@ -39,7 +48,7 @@ async function runBackup() {
     const counts = {};
 
     for (const tbl of BACKUP_TABLES) {
-      const orderCol = tbl === 'users' ? 'created_at ASC, id ASC' : 'id ASC';
+      const orderCol = TABLE_ORDER_BY[tbl] || 'id ASC';
       const res = await client.query(`SELECT * FROM ${tbl} ORDER BY ${orderCol}`);
       tables[tbl] = res.rows;
       counts[tbl] = res.rows.length;
