@@ -17,6 +17,7 @@ const transfersRoutes = require('./transfers.routes');
 const syncRoutes = require('./sync.routes');
 const logsRoutes = require('./logs.routes');
 const settingsRoutes = require('./settings.routes');
+const propertiesRoutes = require('./properties.routes');
 
 // Public + authenticated account routes
 router.use('/auth', authRoutes);
@@ -38,5 +39,6 @@ router.use('/addiction', requireAuth, addictionRoutes);
 router.use('/transfers', requireAuth, transfersRoutes);
 router.use('/logs', requireAuth, logsRoutes);
 router.use('/settings', requireAuth, settingsRoutes);
+router.use('/properties', requireAuth, propertiesRoutes);
 
 module.exports = router;

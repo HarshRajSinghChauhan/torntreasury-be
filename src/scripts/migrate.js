@@ -215,6 +215,26 @@ CREATE TABLE IF NOT EXISTS torn_player_cache (
     player_name VARCHAR(100) NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 13. Shared Torn Property Catalog
+CREATE TABLE IF NOT EXISTS torn_property_catalog (
+    property_type INT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    cost NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    happy INT NOT NULL DEFAULT 0,
+    base_upkeep NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 14. User Live Property & Unpaid Upkeep State
+CREATE TABLE IF NOT EXISTS user_properties_state (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    active_property_id INT,
+    active_property_name VARCHAR(120),
+    unpaid_fees NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    properties_payload JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 const DATA_TABLES = [

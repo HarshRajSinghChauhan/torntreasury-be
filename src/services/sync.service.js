@@ -10,6 +10,8 @@ const inventoryRepo = require('../repositories/inventory.repository');
 const warRepo = require('../repositories/war.repository');
 const addictionRepo = require('../repositories/addiction.repository');
 const transfersRepo = require('../repositories/transfers.repository');
+const propertiesRepo = require('../repositories/properties.repository');
+const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
 
 class SyncService {
   /**
@@ -431,6 +433,67 @@ class SyncService {
       }
     } catch (transferNameErr) {
       console.error(`Failed to resolve transfer player names for user ${userId}:`, transferNameErr.message);
+    }
+
+    // Refresh Torn property catalog (cached up to 7 days) and persist user live property & unpaid fees state
+    try {
+      const catalogStale = await propertiesRepo.isPropertyCatalogStale(168);
+      if (catalogStale) {
+        const catalogEntries = await tornApiService.fetchPropertyCatalog(apiKey, userId).catch(() => []);
+        if (catalogEntries.length > 0) {
+          await propertiesRepo.upsertPropertyCatalog(catalogEntries);
+        }
+      }
+
+      const catalogMap = await propertiesRepo.getPropertyCatalogMap();
+      const rawProps = tornData.properties_data && typeof tornData.properties_data === 'object'
+        ? tornData.properties_data
+        : {};
+
+      const normalizedProperties = Object.entries(rawProps).map(([propIdKey, prop]) => {
+        const propId = parseInt(prop?.property_id ?? prop?.id ?? propIdKey, 10) || 0;
+        const propType = parseInt(prop?.property_type ?? prop?.property?.id ?? 0, 10) || 0;
+        const propName = resolvePropertyName(
+          propType,
+          catalogMap,
+          typeof prop?.property === 'string' ? prop.property : prop?.property?.name
+        );
+        const baseDailyUpkeep = parseFloat(prop?.upkeep?.property ?? prop?.upkeep ?? 0) || 0;
+        const staffCost = parseFloat(prop?.upkeep?.staff ?? prop?.staff_cost ?? 0) || 0;
+
+        return {
+          property_id: propId,
+          property_type: propType,
+          property_name: propName,
+          owner_id: parseInt(prop?.owner_id ?? prop?.owner?.id ?? 0, 10) || null,
+          status: prop?.status || null,
+          happy: parseInt(prop?.happy, 10) || 0,
+          upkeep: baseDailyUpkeep,
+          staff_cost: staffCost,
+          total_daily_upkeep: baseDailyUpkeep + staffCost,
+          cost: parseFloat(prop?.cost ?? prop?.marketprice ?? 0) || 0,
+          modifications: prop?.modifications || null,
+          staff: prop?.staff || null,
+          rented: prop?.rented || null,
+          users_living: prop?.users_living || null
+        };
+      });
+
+      const activePropId = parseInt(tornData.property_id, 10) || null;
+      const activeMatch = normalizedProperties.find((p) => p.property_id === activePropId) || null;
+      const activePropName = tornData.property
+        ? String(tornData.property)
+        : (activeMatch?.property_name || null);
+      const unpaidFees = Math.abs(parseFloat(tornData.networth?.unpaidfees || 0)) || 0;
+
+      await propertiesRepo.upsertUserPropertiesState(userId, {
+        active_property_id: activePropId,
+        active_property_name: activePropName,
+        unpaid_fees: unpaidFees,
+        properties_payload: normalizedProperties
+      });
+    } catch (propErr) {
+      console.error(`Failed to update property state for user ${userId}:`, propErr.message);
     }
 
     await usersRepo.updateLastSyncedAt(userId, now);

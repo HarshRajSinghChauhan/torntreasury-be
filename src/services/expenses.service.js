@@ -1,5 +1,7 @@
 const db = require('../config/db');
 const { getItemInfo } = require('../config/tornItemsCatalog');
+const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
+const propertiesRepo = require('../repositories/properties.repository');
 const { extractTradeEvents } = require('../utils/tradeParser');
 
 const SHOP_NAMES = {
@@ -24,26 +26,29 @@ class ExpensesService {
    * Parses all purchase & spending logs from archived_logs into structured expense records.
    */
   static async getExpensesOverview(userId) {
-    const res = await db.query(`
-      SELECT log_id, timestamp, log_code, category, title, data_payload
-      FROM archived_logs
-      WHERE user_id = $1
-        AND (
-          log_code IN (4201, 1112, 1225, 4200, 4500, 5010, 5920, 6001, 5320, 5970, 4440, 4441, 4444, 4445)
-          OR LOWER(category) = 'trades'
-          OR LOWER(title) LIKE '%abroad buy%'
-          OR LOWER(title) LIKE '%market buy%'
-          OR LOWER(title) LIKE '%bazaar buy%'
-          OR LOWER(title) LIKE '%shop buy%'
-          OR LOWER(title) LIKE '%ammo buy%'
-          OR LOWER(title) LIKE '%points market buy%'
-          OR LOWER(title) LIKE '%property upkeep%'
-          OR LOWER(title) LIKE '%travel fee%'
-          OR LOWER(title) LIKE '%gym purchase%'
-          OR LOWER(title) LIKE '%church donate%'
-        )
-      ORDER BY timestamp DESC
-    `, [userId]);
+    const [res, propertyCatalog] = await Promise.all([
+      db.query(`
+        SELECT log_id, timestamp, log_code, category, title, data_payload
+        FROM archived_logs
+        WHERE user_id = $1
+          AND (
+            log_code IN (4201, 1112, 1225, 4200, 4500, 5010, 5920, 6001, 5320, 5970, 4440, 4441, 4444, 4445)
+            OR LOWER(category) = 'trades'
+            OR LOWER(title) LIKE '%abroad buy%'
+            OR LOWER(title) LIKE '%market buy%'
+            OR LOWER(title) LIKE '%bazaar buy%'
+            OR LOWER(title) LIKE '%shop buy%'
+            OR LOWER(title) LIKE '%ammo buy%'
+            OR LOWER(title) LIKE '%points market buy%'
+            OR LOWER(title) LIKE '%property upkeep%'
+            OR LOWER(title) LIKE '%travel fee%'
+            OR LOWER(title) LIKE '%gym purchase%'
+            OR LOWER(title) LIKE '%church donate%'
+          )
+        ORDER BY timestamp DESC
+      `, [userId]),
+      propertiesRepo.getPropertyCatalogMap().catch(() => ({}))
+    ]);
 
     const transactions = [];
     const itemMap = new Map();
@@ -306,6 +311,7 @@ class ExpensesService {
       if (logCode === 5920 || titleLower.includes('property upkeep')) {
         const amount = parseFloat(data.upkeep_paid || data.upkeep_due || 0) || 0;
         const ownership = data.ownership ? ` (${data.ownership})` : '';
+        const propName = resolvePropertyName(data.property, propertyCatalog);
 
         recordExpense({
           log_id: row.log_id,
@@ -314,7 +320,7 @@ class ExpensesService {
           item_id: 0,
           item_name: 'Property Upkeep',
           item_type: 'Upkeep',
-          source: `Property #${data.property || '?'}${ownership}`,
+          source: `${propName}${ownership}`,
           country: 'Torn City',
           quantity: 1,
           cost_each: amount,
