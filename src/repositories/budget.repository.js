@@ -15,6 +15,7 @@ async function ensureBudgetTables() {
         week_end_day INT,
         weekly_flights_goal INT NOT NULL DEFAULT 0,
         flights_goal_country_id INT,
+        planned_travel_stock_cost NUMERIC(16, 2) NOT NULL DEFAULT 0,
         auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
         cycle_mode VARCHAR(20) NOT NULL DEFAULT 'calendar_week',
         include_travel_costs_in_expense BOOLEAN NOT NULL DEFAULT TRUE,
@@ -34,6 +35,7 @@ async function ensureBudgetTables() {
       ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS week_end_day INT;
       ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_flights_goal INT NOT NULL DEFAULT 0;
       ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS flights_goal_country_id INT;
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS planned_travel_stock_cost NUMERIC(16, 2) NOT NULL DEFAULT 0;
 
       CREATE TABLE IF NOT EXISTS user_budget_items (
         id SERIAL PRIMARY KEY,
@@ -80,21 +82,37 @@ async function upsertSettings(userId, patch = {}) {
     ? Math.max(0, parseFloat(patch.weekly_savings_goal) || 0)
     : parseFloat(existing?.weekly_savings_goal ?? 5000000);
 
-  const weeklyIncomeGoal = patch.weekly_income_goal !== undefined
-    ? Math.max(0, parseFloat(patch.weekly_income_goal) || 0)
-    : parseFloat(existing?.weekly_income_goal ?? 0);
-
-  const weeklyExpenseBudget = patch.weekly_expense_budget !== undefined
-    ? Math.max(0, parseFloat(patch.weekly_expense_budget) || 0)
-    : parseFloat(existing?.weekly_expense_budget ?? 0);
-
   const vaultEmergencyTarget = patch.vault_emergency_target !== undefined
     ? Math.max(0, parseFloat(patch.vault_emergency_target) || 0)
     : parseFloat(existing?.vault_emergency_target ?? 0);
 
+  const prevMode = existing?.travel_accounting_mode || 'net_profit';
   const travelAccountingMode = patch.travel_accounting_mode !== undefined && VALID_TRAVEL_MODES.has(patch.travel_accounting_mode)
     ? patch.travel_accounting_mode
-    : (existing?.travel_accounting_mode || 'net_profit');
+    : prevMode;
+
+  const plannedTravelStockCost = patch.planned_travel_stock_cost !== undefined
+    ? Math.max(0, parseFloat(patch.planned_travel_stock_cost) || 0)
+    : Math.max(0, parseFloat(existing?.planned_travel_stock_cost ?? 0) || 0);
+
+  let weeklyIncomeGoal = patch.weekly_income_goal !== undefined
+    ? Math.max(0, parseFloat(patch.weekly_income_goal) || 0)
+    : parseFloat(existing?.weekly_income_goal ?? 0);
+
+  let weeklyExpenseBudget = patch.weekly_expense_budget !== undefined
+    ? Math.max(0, parseFloat(patch.weekly_expense_budget) || 0)
+    : parseFloat(existing?.weekly_expense_budget ?? 0);
+
+  // Keep X & E aligned when switching between Net Travel Profit and Gross Cash Flow modes
+  if (prevMode !== travelAccountingMode && plannedTravelStockCost > 0) {
+    const delta = travelAccountingMode === 'gross' ? plannedTravelStockCost : -plannedTravelStockCost;
+    if (patch.weekly_income_goal === undefined && weeklyIncomeGoal > 0) {
+      weeklyIncomeGoal = Math.max(0, weeklyIncomeGoal + delta);
+    }
+    if (patch.weekly_expense_budget === undefined && weeklyExpenseBudget > 0) {
+      weeklyExpenseBudget = Math.max(0, weeklyExpenseBudget + delta);
+    }
+  }
 
   let weekEndDay;
   if (patch.week_end_day !== undefined) {
@@ -156,11 +174,11 @@ async function upsertSettings(userId, patch = {}) {
     `INSERT INTO user_budget_settings (
        user_id, weekly_savings_goal, weekly_income_goal, weekly_expense_budget,
        vault_emergency_target, travel_accounting_mode, week_end_day,
-       weekly_flights_goal, flights_goal_country_id, auto_renew,
+       weekly_flights_goal, flights_goal_country_id, planned_travel_stock_cost, auto_renew,
        cycle_mode, include_travel_costs_in_expense, bank_term_preference,
        weekly_reinvest_override, updated_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_TIMESTAMP)
      ON CONFLICT (user_id) DO UPDATE SET
        weekly_savings_goal = EXCLUDED.weekly_savings_goal,
        weekly_income_goal = EXCLUDED.weekly_income_goal,
@@ -170,6 +188,7 @@ async function upsertSettings(userId, patch = {}) {
        week_end_day = EXCLUDED.week_end_day,
        weekly_flights_goal = EXCLUDED.weekly_flights_goal,
        flights_goal_country_id = EXCLUDED.flights_goal_country_id,
+       planned_travel_stock_cost = EXCLUDED.planned_travel_stock_cost,
        auto_renew = EXCLUDED.auto_renew,
        cycle_mode = EXCLUDED.cycle_mode,
        include_travel_costs_in_expense = EXCLUDED.include_travel_costs_in_expense,
@@ -187,6 +206,7 @@ async function upsertSettings(userId, patch = {}) {
       weekEndDay,
       weeklyFlightsGoal,
       flightsGoalCountryId,
+      plannedTravelStockCost,
       autoRenew,
       cycleMode,
       includeTravelCosts,
