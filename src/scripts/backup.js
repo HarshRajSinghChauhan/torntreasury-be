@@ -17,14 +17,17 @@ const BACKUP_TABLES = [
   'player_transfer_comments',
   'torn_player_cache',
   'torn_property_catalog',
-  'user_properties_state'
+  'user_properties_state',
+  'user_budget_settings',
+  'user_budget_items'
 ];
 
 const TABLE_ORDER_BY = {
   users: 'created_at ASC, id ASC',
   torn_player_cache: 'player_id ASC',
   torn_property_catalog: 'property_type ASC',
-  user_properties_state: 'user_id ASC'
+  user_properties_state: 'user_id ASC',
+  user_budget_settings: 'user_id ASC'
 };
 
 async function runBackup() {

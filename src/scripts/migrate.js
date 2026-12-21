@@ -235,6 +235,41 @@ CREATE TABLE IF NOT EXISTS user_properties_state (
     properties_payload JSONB NOT NULL DEFAULT '[]'::jsonb,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 15. User Weekly Budget Settings & Auto-Synced Bank Rate Metadata
+CREATE TABLE IF NOT EXISTS user_budget_settings (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    weekly_savings_goal NUMERIC(16, 2) NOT NULL DEFAULT 5000000,
+    weekly_expense_budget NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
+    cycle_mode VARCHAR(20) NOT NULL DEFAULT 'calendar_week',
+    include_travel_costs_in_expense BOOLEAN NOT NULL DEFAULT TRUE,
+    bank_base_rates JSONB NOT NULL DEFAULT '{}'::jsonb,
+    bank_merits INT NOT NULL DEFAULT 0,
+    has_tci_stock BOOLEAN NOT NULL DEFAULT FALSE,
+    bank_cap NUMERIC(16, 2) NOT NULL DEFAULT 2000000000,
+    bank_rates_updated_at TIMESTAMP WITH TIME ZONE,
+    bank_term_preference VARCHAR(5) NOT NULL DEFAULT 'auto',
+    weekly_reinvest_override NUMERIC(16, 2),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 16. User Recurring Weekly Budget Items
+CREATE TABLE IF NOT EXISTS user_budget_items (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    label VARCHAR(120) NOT NULL,
+    category VARCHAR(30) NOT NULL DEFAULT 'item',
+    item_id INT,
+    planned_qty INT NOT NULL DEFAULT 1,
+    unit_price NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    weekly_budget NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    sort_order INT NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_user_budget_items_user ON user_budget_items(user_id);
 `;
 
 const DATA_TABLES = [

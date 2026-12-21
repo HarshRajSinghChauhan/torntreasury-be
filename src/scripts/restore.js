@@ -13,7 +13,8 @@ const SERIAL_TABLES = [
   'cayman_logs',
   'ranked_wars',
   'war_hits',
-  'player_transfer_comments'
+  'player_transfer_comments',
+  'user_budget_items'
 ];
 
 async function runRestore() {

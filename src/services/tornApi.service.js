@@ -277,6 +277,74 @@ class TornApiService {
     }
     return list;
   }
+
+  /**
+   * Fetches Torn City's global live bank base APR rates (`torn/?selections=bank`).
+   */
+  static async fetchBankRates(apiKey, userId = 'global') {
+    if (!apiKey) return null;
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/torn/?selections=bank&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    const json = await res.json();
+    if (json.error || !json.bank) return null;
+
+    const normalized = {};
+    for (const key of ['1w', '2w', '1m', '2m', '3m']) {
+      const val = parseFloat(json.bank[key]);
+      if (!isNaN(val) && val > 0) {
+        normalized[key] = val;
+      }
+    }
+    return Object.keys(normalized).length > 0 ? normalized : null;
+  }
+
+  /**
+   * Fetches user stock holdings to detect Torn City Investments (TCI, id 2) benefit block (+10% bank interest).
+   */
+  static async fetchUserTciStatus(apiKey, userId = 'global') {
+    if (!apiKey) return null;
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/user/?selections=stocks&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    const json = await res.json();
+    if (json.error || !json.stocks) return null;
+
+    const tci = json.stocks['2'] || json.stocks[2] ||
+      Object.values(json.stocks).find((s) => s && (s.stock_id === 2 || String(s.acronym || '').toUpperCase() === 'TCI'));
+    if (!tci) return false;
+
+    const shares = parseFloat(tci.total_shares || 0) || 0;
+    const reqShares = parseFloat(tci.benefit?.requirement || 1500000) || 1500000;
+    const hasBlock = shares >= reqShares && Boolean(tci.benefit?.ready !== 0 || shares >= reqShares);
+    return hasBlock;
+  }
+
+  /**
+   * Fetches user Bank Interest merit level (0..10, each merit adds +5% multiplicative bonus).
+   */
+  static async fetchUserBankMerits(apiKey, userId = 'global') {
+    if (!apiKey) return null;
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/user/?selections=merits&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    const json = await res.json();
+    if (json.error || !json.merits) return null;
+
+    return Math.min(10, Math.max(0, parseInt(json.merits['Bank Interest'], 10) || 0));
+  }
 }
 
 module.exports = TornApiService;
