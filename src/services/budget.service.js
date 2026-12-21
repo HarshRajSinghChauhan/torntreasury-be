@@ -1213,6 +1213,7 @@ class BudgetService {
       flights_goal_country_id: (rawFlightsCountryId !== null && TRAVEL_DEST_MAP.has(rawFlightsCountryId))
         ? rawFlightsCountryId
         : null,
+      planned_travel_stock_cost: Math.max(0, parseFloat(settingsRow?.planned_travel_stock_cost ?? 0) || 0),
       auto_renew: settingsRow ? Boolean(settingsRow.auto_renew) : true,
       cycle_mode: settingsRow?.cycle_mode || 'calendar_week',
       include_travel_costs_in_expense: travelAccountingMode === 'gross',
@@ -1248,9 +1249,10 @@ class BudgetService {
     const plannedItemsSum = round2(
       budgetItemsRaw.reduce((sum, row) => sum + (parseFloat(row.weekly_budget) || 0), 0)
     );
+    const isNetTravelMode = settings.travel_accounting_mode === 'net_profit';
     const effectiveExpenseBudget = settings.weekly_expense_budget > 0
       ? round2(settings.weekly_expense_budget)
-      : plannedItemsSum;
+      : round2(plannedItemsSum + (isNetTravelMode ? 0 : settings.planned_travel_stock_cost));
     const effectiveIncomeGoal = settings.weekly_income_goal > 0
       ? round2(settings.weekly_income_goal)
       : round2(effectiveExpenseBudget + settings.weekly_savings_goal);
@@ -1275,8 +1277,6 @@ class BudgetService {
       is_over_budgeted: plannedRemaining < 0,
       over_budget_amount: round2(Math.max(0, -plannedRemaining))
     };
-
-    const isNetTravelMode = settings.travel_accounting_mode === 'net_profit';
 
     // Aggregate each week window
     const weeks = windowInfo.windows.map((w) => {

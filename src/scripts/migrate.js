@@ -247,6 +247,7 @@ CREATE TABLE IF NOT EXISTS user_budget_settings (
     week_end_day INT,
     weekly_flights_goal INT NOT NULL DEFAULT 0,
     flights_goal_country_id INT,
+    planned_travel_stock_cost NUMERIC(16, 2) NOT NULL DEFAULT 0,
     auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
     cycle_mode VARCHAR(20) NOT NULL DEFAULT 'calendar_week',
     include_travel_costs_in_expense BOOLEAN NOT NULL DEFAULT TRUE,
@@ -330,6 +331,7 @@ async function runMigration() {
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS week_end_day INT`);
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_flights_goal INT NOT NULL DEFAULT 0`);
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS flights_goal_country_id INT`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS planned_travel_stock_cost NUMERIC(16, 2) NOT NULL DEFAULT 0`);
 
     // Ensure owner account exists with UUID and bcrypt hashed password
     let ownerRes = await client.query(`SELECT id, torn_api_key FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`, [OWNER_EMAIL]);
