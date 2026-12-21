@@ -1,6 +1,7 @@
 const budgetRepo = require('../repositories/budget.repository');
 const bankService = require('./bank.service');
 const bankRepo = require('../repositories/bank.repository');
+const vaultRepo = require('../repositories/vault.repository');
 const wealthRepo = require('../repositories/wealth.repository');
 const usersRepo = require('../repositories/users.repository');
 const tornApiService = require('./tornApi.service');
@@ -9,7 +10,50 @@ const { extractTradeEvents } = require('../utils/tradeParser');
 
 const WEEK_SEC = 7 * 86400;
 const DAY_SEC = 86400;
+const ROLLOVER_GRACE_SEC = 36 * 3600;
 const DEFAULT_BANK_CAP = 2000000000;
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// Authoritative Torn City log 6000 `destination` IDs (2, 6, 8, 9, 10, 11, 12 verified directly against synced logs)
+const TRAVEL_DESTINATIONS = [
+  { id: 11, name: 'United Arab Emirates', short_name: 'UAE' },
+  { id: 6, name: 'China', short_name: 'China' },
+  { id: 10, name: 'United Kingdom', short_name: 'UK' },
+  { id: 12, name: 'Cayman Islands', short_name: 'Cayman' },
+  { id: 8, name: 'Switzerland', short_name: 'Switzerland' },
+  { id: 9, name: 'Canada', short_name: 'Canada' },
+  { id: 2, name: 'Mexico', short_name: 'Mexico' },
+  { id: 3, name: 'Hawaii', short_name: 'Hawaii' },
+  { id: 7, name: 'Argentina', short_name: 'Argentina' },
+  { id: 5, name: 'Japan', short_name: 'Japan' },
+  { id: 4, name: 'South Africa', short_name: 'South Africa' }
+];
+const TRAVEL_DEST_MAP = new Map(TRAVEL_DESTINATIONS.map((d) => [d.id, d]));
+
+function extractOutboundFlights(rawLogs) {
+  const flights = [];
+  for (const row of rawLogs) {
+    if (parseInt(row.log_code, 10) !== 6000) continue;
+    const ts = parseInt(row.timestamp, 10) || 0;
+    if (ts <= 0) continue;
+    const data = typeof row.data_payload === 'string'
+      ? JSON.parse(row.data_payload)
+      : (row.data_payload || {});
+    const origin = parseInt(data.origin, 10) || 0;
+    const destination = parseInt(data.destination, 10) || 0;
+    // Count outbound trips from Torn City (1) only so round-trips aren't double-counted
+    if (origin === 1 && destination > 1) {
+      const destMeta = TRAVEL_DEST_MAP.get(destination);
+      flights.push({
+        timestamp: ts,
+        country_id: destination,
+        country_name: destMeta ? destMeta.name : `Country #${destination}`,
+        short_name: destMeta ? destMeta.short_name : `#${destination}`
+      });
+    }
+  }
+  return flights;
+}
 
 const BANK_TERMS = [
   { key: '1w', label: '1 Week', short_label: '1w', days: 7 },
@@ -46,12 +90,14 @@ function formatShortDate(unixSec) {
   return `${months[dt.getUTCMonth()]} ${dt.getUTCDate()}`;
 }
 
-function getMondayUtcStartSec(unixSec) {
+function getWeekStartSecEndingOn(unixSec, weekEndDay = 0) {
+  const safeEnd = ((parseInt(weekEndDay, 10) || 0) % 7 + 7) % 7;
+  const weekStartDay = (safeEnd + 1) % 7; // e.g. end=Fri(5) -> start=Sat(6); end=Sun(0) -> start=Mon(1)
   const dt = new Date(unixSec * 1000);
-  const dayOfWeek = dt.getUTCDay(); // 0=Sun, 1=Mon...
-  const diffToMon = (dayOfWeek + 6) % 7;
+  const dayOfWeek = dt.getUTCDay();
+  const diffToStart = (dayOfWeek - weekStartDay + 7) % 7;
   const utcMidnightMs = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
-  return Math.floor(utcMidnightMs / 1000) - diffToMon * DAY_SEC;
+  return Math.floor(utcMidnightMs / 1000) - diffToStart * DAY_SEC;
 }
 
 function durationDaysToTermKey(durationDays) {
@@ -65,9 +111,17 @@ function durationDaysToTermKey(durationDays) {
 
 /**
  * Builds 8 chronological auto-renewing weekly windows ending with the current active week.
+ * Supports custom fixed week-end weekday (0=Sun..6=Sat TCT) with auto-detection from active bank maturity day.
  */
-function buildWeeklyWindows(nowSec, cycleMode, activeBank, count = 8) {
+function buildWeeklyWindows(nowSec, cycleMode, activeBank, preferredWeekEndDay = null, count = 8) {
   let effectiveMode = cycleMode === 'bank_cycle' ? 'bank_cycle' : 'calendar_week';
+  const detectedBankEndDay = activeBank?.maturity_timestamp
+    ? new Date(parseInt(activeBank.maturity_timestamp, 10) * 1000).getUTCDay()
+    : null;
+  const effectiveWeekEndDay = (preferredWeekEndDay !== null && preferredWeekEndDay !== undefined)
+    ? ((parseInt(preferredWeekEndDay, 10) || 0) % 7 + 7) % 7
+    : (detectedBankEndDay !== null ? detectedBankEndDay : 0);
+
   let currentStartSec;
   let currentEndSec;
 
@@ -78,7 +132,7 @@ function buildWeeklyWindows(nowSec, cycleMode, activeBank, count = 8) {
     currentEndSec = currentStartSec + WEEK_SEC;
   } else {
     effectiveMode = 'calendar_week';
-    currentStartSec = getMondayUtcStartSec(nowSec);
+    currentStartSec = getWeekStartSecEndingOn(nowSec, effectiveWeekEndDay);
     currentEndSec = currentStartSec + WEEK_SEC;
   }
 
@@ -98,8 +152,32 @@ function buildWeeklyWindows(nowSec, cycleMode, activeBank, count = 8) {
     });
   }
 
+  const weekEndDrift = (
+    effectiveMode === 'calendar_week' &&
+    preferredWeekEndDay !== null &&
+    preferredWeekEndDay !== undefined &&
+    detectedBankEndDay !== null &&
+    detectedBankEndDay !== effectiveWeekEndDay
+  )
+    ? {
+        current_day: effectiveWeekEndDay,
+        current_label: WEEKDAY_NAMES[effectiveWeekEndDay],
+        detected_day: detectedBankEndDay,
+        detected_label: WEEKDAY_NAMES[detectedBankEndDay]
+      }
+    : null;
+
   return {
     effective_cycle_mode: effectiveMode,
+    effective_week_end_day: effectiveWeekEndDay,
+    effective_week_end_label: WEEKDAY_NAMES[effectiveWeekEndDay],
+    effective_week_start_label: WEEKDAY_NAMES[(effectiveWeekEndDay + 1) % 7],
+    detected_bank_end_day: detectedBankEndDay,
+    detected_bank_end_label: detectedBankEndDay !== null ? WEEKDAY_NAMES[detectedBankEndDay] : null,
+    week_end_day_source: preferredWeekEndDay !== null && preferredWeekEndDay !== undefined
+      ? 'manual'
+      : (detectedBankEndDay !== null ? 'auto_bank' : 'default_sunday'),
+    week_end_drift: weekEndDrift,
     current_start_ts: currentStartSec,
     current_end_ts: currentEndSec,
     windows
@@ -592,6 +670,105 @@ function extractBankInterestEvents(bankHistory, rawLogs, nowSec) {
 }
 
 /**
+ * Extracts strictly verified bank rollover top-ups from Torn log 5450 (Bank invest) vs 5451 (Bank withdraw) / matured worth.
+ * Attributes late restarts within ±36h of maturity back to the week that matured (never phantom/assumed amounts).
+ */
+function extractVerifiedBankRollovers(bankHistory, rawLogs) {
+  const withdraws = rawLogs
+    .filter((r) => parseInt(r.log_code, 10) === 5451)
+    .map((r) => {
+      const data = typeof r.data_payload === 'string' ? JSON.parse(r.data_payload) : (r.data_payload || {});
+      return {
+        log_id: r.log_id,
+        timestamp: parseInt(r.timestamp, 10) || 0,
+        amount: parseFloat(data.amount || 0) || 0
+      };
+    })
+    .filter((w) => w.timestamp > 0 && w.amount > 0)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const invests = rawLogs
+    .filter((r) => parseInt(r.log_code, 10) === 5450)
+    .map((r) => {
+      const data = typeof r.data_payload === 'string' ? JSON.parse(r.data_payload) : (r.data_payload || {});
+      return {
+        log_id: r.log_id,
+        timestamp: parseInt(r.timestamp, 10) || 0,
+        new_principal: parseFloat(data.amount || 0) || 0,
+        worth: parseFloat(data.worth || 0) || 0,
+        duration_sec: parseInt(data.duration, 10) || WEEK_SEC
+      };
+    })
+    .filter((inv) => inv.timestamp > 0 && inv.new_principal > 0)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const sortedHistory = [...bankHistory]
+    .map((b) => ({
+      started_ts: parseInt(b.started_timestamp, 10) || 0,
+      maturity_ts: parseInt(b.maturity_timestamp, 10) || 0,
+      principal: parseFloat(b.principal) || 0,
+      expected_profit: parseFloat(b.expected_profit) || 0
+    }))
+    .filter((b) => b.started_ts > 0 && b.principal > 0)
+    .sort((a, b) => a.started_ts - b.started_ts);
+
+  const usedWithdrawIds = new Set();
+  const rollovers = [];
+
+  for (const inv of invests) {
+    // Match closest preceding withdrawal within 7 days before this invest
+    let matchedWithdraw = null;
+    for (let i = withdraws.length - 1; i >= 0; i--) {
+      const w = withdraws[i];
+      if (usedWithdrawIds.has(w.log_id)) continue;
+      if (w.timestamp <= inv.timestamp && (inv.timestamp - w.timestamp) <= 7 * DAY_SEC) {
+        matchedWithdraw = w;
+        break;
+      }
+    }
+    if (matchedWithdraw) usedWithdrawIds.add(matchedWithdraw.log_id);
+
+    // Match closest preceding investment record
+    let prevInv = null;
+    for (let i = sortedHistory.length - 1; i >= 0; i--) {
+      if (sortedHistory[i].started_ts < inv.timestamp - 60) {
+        prevInv = sortedHistory[i];
+        break;
+      }
+    }
+
+    const prevMaturedWorth = matchedWithdraw
+      ? matchedWithdraw.amount
+      : (prevInv ? (prevInv.principal + prevInv.expected_profit) : 0);
+    const prevMaturityTs = prevInv ? prevInv.maturity_ts : (matchedWithdraw ? matchedWithdraw.timestamp : null);
+    const isInitialDeposit = prevMaturedWorth <= 0;
+    const verifiedTopup = round2(inv.new_principal - prevMaturedWorth);
+    const hoursAfterMaturity = prevMaturityTs
+      ? round2((inv.timestamp - prevMaturityTs) / 3600)
+      : 0;
+
+    // Apply ±36h grace window so sleeping past midnight credits the matured week
+    const attributionTs = (prevMaturityTs && Math.abs(inv.timestamp - prevMaturityTs) <= ROLLOVER_GRACE_SEC)
+      ? prevMaturityTs
+      : inv.timestamp;
+
+    rollovers.push({
+      log_id: inv.log_id,
+      invest_ts: inv.timestamp,
+      attribution_ts: attributionTs,
+      prev_maturity_ts: prevMaturityTs,
+      prev_matured_worth: round2(prevMaturedWorth),
+      new_principal: round2(inv.new_principal),
+      verified_topup: verifiedTopup,
+      hours_after_maturity: hoursAfterMaturity,
+      is_initial_deposit: isInitialDeposit
+    });
+  }
+
+  return rollovers;
+}
+
+/**
  * Computes auto-adjusted Torn Bank interest rate table matching Bank & Vault + live Torn rates.
  */
 function resolveBankRateTable({ settings, activeBank, bankHistory }) {
@@ -1006,20 +1183,39 @@ class BudgetService {
   static async getOverview(userId) {
     const nowSec = Math.floor(Date.now() / 1000);
 
-    const [settingsRow, budgetItemsRaw, activeBank, bankHistory, latestWealth] = await Promise.all([
+    const [settingsRow, budgetItemsRaw, activeBank, bankHistory, latestWealth, vaultSummary] = await Promise.all([
       budgetRepo.getSettings(userId),
       budgetRepo.getBudgetItems(userId),
       bankService.getActiveInvestment(userId),
       bankRepo.getInvestmentHistory(userId, 25),
-      wealthRepo.getLatestSnapshot(userId)
+      wealthRepo.getLatestSnapshot(userId),
+      vaultRepo.getVaultSummary(userId).catch(() => ({ current_balance: 0 }))
     ]);
+
+    const travelAccountingMode = settingsRow?.travel_accounting_mode === 'gross' ? 'gross' : 'net_profit';
+    const rawWeekEndDay = (settingsRow?.week_end_day !== null && settingsRow?.week_end_day !== undefined)
+      ? parseInt(settingsRow.week_end_day, 10)
+      : null;
+    const rawFlightsCountryId = (settingsRow?.flights_goal_country_id !== null && settingsRow?.flights_goal_country_id !== undefined)
+      ? parseInt(settingsRow.flights_goal_country_id, 10)
+      : null;
 
     const settings = {
       weekly_savings_goal: parseFloat(settingsRow?.weekly_savings_goal ?? 5000000) || 0,
+      weekly_income_goal: parseFloat(settingsRow?.weekly_income_goal ?? 0) || 0,
       weekly_expense_budget: parseFloat(settingsRow?.weekly_expense_budget ?? 0) || 0,
+      vault_emergency_target: parseFloat(settingsRow?.vault_emergency_target ?? 0) || 0,
+      travel_accounting_mode: travelAccountingMode,
+      week_end_day: (rawWeekEndDay !== null && !isNaN(rawWeekEndDay) && rawWeekEndDay >= 0 && rawWeekEndDay <= 6)
+        ? rawWeekEndDay
+        : null,
+      weekly_flights_goal: Math.max(0, parseInt(settingsRow?.weekly_flights_goal || 0, 10) || 0),
+      flights_goal_country_id: (rawFlightsCountryId !== null && TRAVEL_DEST_MAP.has(rawFlightsCountryId))
+        ? rawFlightsCountryId
+        : null,
       auto_renew: settingsRow ? Boolean(settingsRow.auto_renew) : true,
       cycle_mode: settingsRow?.cycle_mode || 'calendar_week',
-      include_travel_costs_in_expense: settingsRow ? Boolean(settingsRow.include_travel_costs_in_expense) : true,
+      include_travel_costs_in_expense: travelAccountingMode === 'gross',
       bank_term_preference: settingsRow?.bank_term_preference || 'auto',
       weekly_reinvest_override:
         settingsRow?.weekly_reinvest_override !== null && settingsRow?.weekly_reinvest_override !== undefined
@@ -1027,22 +1223,93 @@ class BudgetService {
           : null
     };
 
-    const windowInfo = buildWeeklyWindows(nowSec, settings.cycle_mode, activeBank, 8);
-    const earliestTs = windowInfo.windows[0].start_ts - DAY_SEC;
+    const windowInfo = buildWeeklyWindows(nowSec, settings.cycle_mode, activeBank, settings.week_end_day, 8);
+    // Fetch slightly earlier logs so prior 5451 withdraw / 5450 rollover pairs always match cleanly
+    const earliestTs = windowInfo.windows[0].start_ts - 14 * DAY_SEC;
 
-    const [rawLogs, bankSnapshots] = await Promise.all([
+    const [rawLogs, bankSnapshots, vaultLogs] = await Promise.all([
       budgetRepo.getBudgetLogsSince(userId, earliestTs),
-      budgetRepo.getBankSnapshotHistory(userId, nowSec - 60 * DAY_SEC)
+      budgetRepo.getBankSnapshotHistory(userId, nowSec - 60 * DAY_SEC),
+      budgetRepo.getVaultLogsSince(userId, earliestTs).catch(() => [])
     ]);
 
     const { incomeEvents, expenseEvents } = parseFinancialEvents(rawLogs);
     const bankInterestEvents = extractBankInterestEvents(bankHistory, rawLogs, nowSec);
+    const verifiedRollovers = extractVerifiedBankRollovers(bankHistory, rawLogs);
+    const outboundFlights = extractOutboundFlights(rawLogs);
     const allIncomeEvents = [...incomeEvents, ...bankInterestEvents];
+
+    // Live Faction Vault balance (matches sync.service.js priority)
+    const snapshotVault = parseFloat(latestWealth?.faction_vault || 0) || 0;
+    const summaryVault = parseFloat(vaultSummary?.current_balance || 0) || 0;
+    const vaultCurrentBalance = round2(snapshotVault > 0 ? snapshotVault : summaryVault);
+
+    // Pre-compute planned weekly item budget total so the waterfall plan is known before building weekly checklists
+    const plannedItemsSum = round2(
+      budgetItemsRaw.reduce((sum, row) => sum + (parseFloat(row.weekly_budget) || 0), 0)
+    );
+    const effectiveExpenseBudget = settings.weekly_expense_budget > 0
+      ? round2(settings.weekly_expense_budget)
+      : plannedItemsSum;
+    const effectiveIncomeGoal = settings.weekly_income_goal > 0
+      ? round2(settings.weekly_income_goal)
+      : round2(effectiveExpenseBudget + settings.weekly_savings_goal);
+
+    const plannedRemaining = round2(effectiveIncomeGoal - effectiveExpenseBudget);
+    const vaultTarget = round2(settings.vault_emergency_target);
+    const vaultShortfall = round2(Math.max(0, vaultTarget - vaultCurrentBalance));
+    const plannedToVault = round2(Math.min(Math.max(0, plannedRemaining), vaultShortfall));
+    const plannedToBank = round2(Math.max(0, plannedRemaining - plannedToVault));
+
+    const waterfallPlan = {
+      income_goal: effectiveIncomeGoal,
+      income_goal_is_derived: settings.weekly_income_goal <= 0,
+      expense_budget: effectiveExpenseBudget,
+      expense_budget_is_auto: settings.weekly_expense_budget <= 0,
+      planned_remaining: plannedRemaining,
+      vault_target: vaultTarget,
+      vault_current: vaultCurrentBalance,
+      vault_shortfall: vaultShortfall,
+      planned_to_vault: plannedToVault,
+      planned_to_bank: plannedToBank,
+      is_over_budgeted: plannedRemaining < 0,
+      over_budget_amount: round2(Math.max(0, -plannedRemaining))
+    };
+
+    const isNetTravelMode = settings.travel_accounting_mode === 'net_profit';
 
     // Aggregate each week window
     const weeks = windowInfo.windows.map((w) => {
       const wIncome = allIncomeEvents.filter((e) => e.timestamp >= w.start_ts && e.timestamp < w.end_ts);
       const wExpenses = expenseEvents.filter((e) => e.timestamp >= w.start_ts && e.timestamp < w.end_ts);
+      const wFlights = outboundFlights.filter((f) => f.timestamp >= w.start_ts && f.timestamp < w.end_ts);
+      const wRollovers = verifiedRollovers.filter((r) => r.attribution_ts >= w.start_ts && r.attribution_ts < w.end_ts);
+
+      // Aggregate outbound flights by country
+      const flightCountryMap = new Map();
+      for (const f of wFlights) {
+        const prev = flightCountryMap.get(f.country_id) || {
+          country_id: f.country_id,
+          country_name: f.country_name,
+          short_name: f.short_name,
+          count: 0
+        };
+        prev.count += 1;
+        flightCountryMap.set(f.country_id, prev);
+      }
+      const flightsByCountry = Array.from(flightCountryMap.values()).sort((a, b) => b.count - a.count);
+      const targetCountryId = settings.flights_goal_country_id;
+      const targetCountryMeta = targetCountryId ? TRAVEL_DEST_MAP.get(targetCountryId) : null;
+      const flightsGoalTarget = settings.weekly_flights_goal;
+      const flightsGoalCompleted = targetCountryId
+        ? (flightCountryMap.get(targetCountryId)?.count || 0)
+        : wFlights.length;
+      const flightsGoalRemaining = Math.max(0, flightsGoalTarget - flightsGoalCompleted);
+      const flightsGoalPassed = flightsGoalTarget > 0 ? flightsGoalCompleted >= flightsGoalTarget : true;
+      const wVaultLogs = vaultLogs.filter((v) => {
+        const ts = parseInt(v.timestamp, 10) || 0;
+        return ts >= w.start_ts && ts < w.end_ts;
+      });
 
       const incomeBreakdown = {
         travel_sales: 0,
@@ -1061,25 +1328,80 @@ class BudgetService {
         other_items: 0,
         operating: 0
       };
+      let travelStockBuyCost = 0;
       for (const e of wExpenses) {
         if (expenseBreakdown[e.bucket] !== undefined) expenseBreakdown[e.bucket] += e.amount;
+        if (e.is_travel_stock) travelStockBuyCost += e.amount;
       }
 
-      const totalIncome = Object.values(incomeBreakdown).reduce((s, v) => s + v, 0);
+      const travelProfit = incomeBreakdown.travel_sales - travelStockBuyCost;
+      const totalIncomeGross = Object.values(incomeBreakdown).reduce((s, v) => s + v, 0);
       const totalExpenseAll = Object.values(expenseBreakdown).reduce((s, v) => s + v, 0);
-      const totalExpenseCounted = settings.include_travel_costs_in_expense
-        ? totalExpenseAll
-        : totalExpenseAll - expenseBreakdown.travel_abroad;
 
-      const netSaved = totalIncome - totalExpenseCounted;
-      const goal = settings.weekly_savings_goal;
-      const goalAchieved = goal > 0 && netSaved >= goal;
-      const progressPct = goal > 0 ? Math.round((netSaved / goal) * 1000) / 10 : 100;
+      // Option A ('net_profit'): net Flower/Plushie abroad buy costs against travel sales (abroad drugs remain in Expense!)
+      // Option B ('gross'): keep all travel buys inside Expense
+      const totalIncomeCounted = isNetTravelMode
+        ? (travelProfit + incomeBreakdown.other_sales + incomeBreakdown.bank_interest + incomeBreakdown.job_crimes)
+        : totalIncomeGross;
+      const totalExpenseCounted = isNetTravelMode
+        ? (totalExpenseAll - travelStockBuyCost)
+        : totalExpenseAll;
+
+      // Mathematically identical net_saved in both Option A and Option B!
+      const netSaved = totalIncomeCounted - totalExpenseCounted;
+
+      // Vault net cash flow during this week
+      let vaultDeposited = 0;
+      let vaultWithdrawn = 0;
+      for (const vl of wVaultLogs) {
+        const amt = parseFloat(vl.amount) || 0;
+        if (vl.action_type === 'deposit') vaultDeposited += amt;
+        else if (vl.action_type === 'withdrawal') vaultWithdrawn += amt;
+      }
+      const vaultNetFlow = round2(vaultDeposited - vaultWithdrawn);
+
+      // Verified Bank Rollover for this week (strictly from real Torn 5450/5451 logs — never phantom!)
+      const rolloverVerified = wRollovers.length > 0;
+      const verifiedBankTopup = rolloverVerified
+        ? round2(wRollovers.reduce((s, r) => s + r.verified_topup, 0))
+        : null;
+      const latestRollover = rolloverVerified ? wRollovers[wRollovers.length - 1] : null;
+      const keptOutsideBank = rolloverVerified
+        ? round2(Math.max(0, netSaved - Math.max(0, verifiedBankTopup)))
+        : null;
+      const extraFromPriorCash = rolloverVerified
+        ? round2(Math.max(0, verifiedBankTopup - Math.max(0, netSaved)))
+        : null;
+
+      // 4-part auto-verification checklist
+      const incomePassed = effectiveIncomeGoal > 0 ? totalIncomeCounted >= effectiveIncomeGoal : totalIncomeCounted >= 0;
+      const expensePassed = effectiveExpenseBudget > 0 ? totalExpenseCounted <= effectiveExpenseBudget : true;
+      const vaultPassed = vaultCurrentBalance >= vaultTarget;
+      const bankPassed = rolloverVerified ? verifiedBankTopup >= plannedToBank : false;
+      const bankStatus = rolloverVerified
+        ? (bankPassed ? 'verified_met' : 'verified_short')
+        : 'pending';
+
+      const checksPassed =
+        (incomePassed ? 1 : 0) +
+        (expensePassed ? 1 : 0) +
+        (vaultPassed ? 1 : 0) +
+        (bankPassed ? 1 : 0);
+
+      // Keep overall goal_achieved aligned with the 4-part plan:
+      // - If rollover is verified, all 4 checks must pass (strict verified truth!)
+      // - If still mid-week (no rollover yet), check income & expense & vault are on track vs legacy savings goal
+      const savingsGoalCheck = plannedToBank > 0 ? netSaved >= (plannedToBank + plannedToVault) : (netSaved >= settings.weekly_savings_goal);
+      const goalAchieved = rolloverVerified
+        ? (incomePassed && expensePassed && bankPassed)
+        : (incomePassed && expensePassed && savingsGoalCheck);
+      const goalTarget = plannedRemaining > 0 ? plannedRemaining : settings.weekly_savings_goal;
+      const progressPct = goalTarget > 0 ? Math.round((netSaved / goalTarget) * 1000) / 10 : 100;
 
       // Top expense items within this week for click-to-inspect
       const itemMap = new Map();
       for (const e of wExpenses) {
-        if (!settings.include_travel_costs_in_expense && e.bucket === 'travel_abroad') continue;
+        if (isNetTravelMode && e.is_travel_stock) continue;
         const key = `${e.bucket}::${e.item_name}`;
         const prev = itemMap.get(key) || {
           item_name: e.item_name,
@@ -1096,27 +1418,96 @@ class BudgetService {
       return {
         ...w,
         income: {
-          travel_sales: round2(incomeBreakdown.travel_sales),
+          travel_sales: round2(isNetTravelMode ? travelProfit : incomeBreakdown.travel_sales),
+          travel_sales_gross: round2(incomeBreakdown.travel_sales),
+          travel_stock_buy_cost: round2(travelStockBuyCost),
+          travel_profit: round2(travelProfit),
           other_sales: round2(incomeBreakdown.other_sales),
           bank_interest: round2(incomeBreakdown.bank_interest),
           job_crimes: round2(incomeBreakdown.job_crimes),
-          total: round2(totalIncome)
+          total_gross: round2(totalIncomeGross),
+          total: round2(totalIncomeCounted)
         },
         expense: {
           drugs: round2(expenseBreakdown.drugs),
           candies: round2(expenseBreakdown.candies),
           travel_abroad: round2(expenseBreakdown.travel_abroad),
+          travel_stock_buy_cost: round2(travelStockBuyCost),
           other_items: round2(expenseBreakdown.other_items),
           operating: round2(expenseBreakdown.operating),
           total_all: round2(totalExpenseAll),
           total: round2(totalExpenseCounted)
         },
         net_saved: round2(netSaved),
-        goal_target: round2(goal),
+        vault_flow: {
+          deposited: round2(vaultDeposited),
+          withdrawn: round2(vaultWithdrawn),
+          net: vaultNetFlow
+        },
+        flights: {
+          total_flights: wFlights.length,
+          by_country: flightsByCountry,
+          goal_country_id: targetCountryId,
+          goal_country_name: targetCountryMeta ? targetCountryMeta.name : 'All Countries',
+          goal_country_short: targetCountryMeta ? targetCountryMeta.short_name : 'All',
+          goal_target: flightsGoalTarget,
+          goal_completed: flightsGoalCompleted,
+          goal_remaining: flightsGoalRemaining,
+          goal_passed: flightsGoalPassed,
+          progress_pct: flightsGoalTarget > 0 ? round2((flightsGoalCompleted / flightsGoalTarget) * 100) : 0
+        },
+        bank_verification: {
+          rollover_verified: rolloverVerified,
+          rollover_count: wRollovers.length,
+          verified_topup: verifiedBankTopup,
+          planned_topup: plannedToBank,
+          kept_outside_bank: keptOutsideBank,
+          extra_from_prior_cash: extraFromPriorCash,
+          new_principal: latestRollover ? latestRollover.new_principal : null,
+          prev_matured_worth: latestRollover ? latestRollover.prev_matured_worth : null,
+          invest_ts: latestRollover ? latestRollover.invest_ts : null,
+          hours_after_maturity: latestRollover ? latestRollover.hours_after_maturity : null,
+          is_initial_deposit: latestRollover ? latestRollover.is_initial_deposit : false,
+          status: bankStatus
+        },
+        verification: {
+          income: {
+            actual: round2(totalIncomeCounted),
+            target: effectiveIncomeGoal,
+            passed: incomePassed,
+            remaining: round2(Math.max(0, effectiveIncomeGoal - totalIncomeCounted))
+          },
+          expense: {
+            actual: round2(totalExpenseCounted),
+            budget: effectiveExpenseBudget,
+            passed: expensePassed,
+            remaining: round2(effectiveExpenseBudget - totalExpenseCounted)
+          },
+          vault: {
+            current: vaultCurrentBalance,
+            target: vaultTarget,
+            shortfall: vaultShortfall,
+            net_flow: vaultNetFlow,
+            passed: vaultPassed
+          },
+          bank: {
+            verified_topup: verifiedBankTopup,
+            planned: plannedToBank,
+            rollover_verified: rolloverVerified,
+            passed: bankPassed,
+            status: bankStatus,
+            kept_outside_bank: keptOutsideBank,
+            extra_from_prior_cash: extraFromPriorCash,
+            hours_after_maturity: latestRollover ? latestRollover.hours_after_maturity : null
+          },
+          checks_passed: checksPassed,
+          total_checks: 4
+        },
+        goal_target: round2(goalTarget),
         goal_achieved: goalAchieved,
         goal_progress_pct: progressPct,
-        goal_remaining: round2(Math.max(0, goal - netSaved)),
-        goal_surplus: round2(Math.max(0, netSaved - goal)),
+        goal_remaining: round2(Math.max(0, effectiveIncomeGoal - totalIncomeCounted)),
+        goal_surplus: round2(Math.max(0, totalIncomeCounted - effectiveIncomeGoal)),
         top_expenses: Array.from(itemMap.values())
           .sort((a, b) => b.spent - a.spent)
           .slice(0, 6)
@@ -1140,14 +1531,17 @@ class BudgetService {
       ? round2(activeRecentWeeks.reduce((s, w) => s + w.net_saved, 0) / activeRecentWeeks.length)
       : round2(Math.max(0, currentWeek.net_saved));
 
-    // Current week pace telemetry
+    // Current week pace telemetry (based on Income Goal remaining!)
     const elapsedSec = Math.max(1, Math.min(WEEK_SEC, nowSec - windowInfo.current_start_ts));
     const remainingSec = Math.max(0, windowInfo.current_end_ts - nowSec);
     const daysElapsed = Math.max(1, Math.ceil(elapsedSec / DAY_SEC));
     const daysRemaining = Math.max(0, remainingSec / DAY_SEC);
     const neededPerDay = daysRemaining > 0.1
-      ? round2(currentWeek.goal_remaining / daysRemaining)
-      : round2(currentWeek.goal_remaining);
+      ? round2(currentWeek.verification.income.remaining / daysRemaining)
+      : round2(currentWeek.verification.income.remaining);
+    const flightsNeededPerDay = daysRemaining > 0.1
+      ? Math.round((currentWeek.flights.goal_remaining / daysRemaining) * 10) / 10
+      : currentWeek.flights.goal_remaining;
 
     // Unsold Travel Stock estimate for the current week (flowers & plushies bought this week minus sold this week)
     const currentWeekStart = windowInfo.current_start_ts;
@@ -1196,10 +1590,10 @@ class BudgetService {
     }
     unsoldTravelItems.sort((a, b) => b.est_total_value - a.est_total_value);
 
-    // Match user's recurring weekly budget items against current week's expenses (no double counting!)
+    // Match user's recurring weekly budget items against current week's counted expenses (no double counting!)
     const currentExpensesAll = expenseEvents.filter(
       (e) => e.timestamp >= currentWeekStart && e.timestamp < currentWeekEnd &&
-        (settings.include_travel_costs_in_expense || e.bucket !== 'travel_abroad')
+        (!isNetTravelMode || !e.is_travel_stock)
     );
     const claimedExpenseIdx = new Set();
 
@@ -1306,7 +1700,7 @@ class BudgetService {
     const latestCityBankBalance = parseFloat(latestWealth?.city_bank || 0) || 0;
     const defaultWeeklyReinvest = settings.weekly_reinvest_override !== null
       ? settings.weekly_reinvest_override
-      : Math.max(0, settings.weekly_savings_goal);
+      : plannedToBank;
 
     const interestOnlySim = simulateBankCompounding({
       nowSec,
@@ -1341,9 +1735,17 @@ class BudgetService {
     return {
       generated_at: nowSec,
       settings,
+      waterfall: waterfallPlan,
       cycle: {
         requested_mode: settings.cycle_mode,
         effective_mode: windowInfo.effective_cycle_mode,
+        effective_week_end_day: windowInfo.effective_week_end_day,
+        effective_week_end_label: windowInfo.effective_week_end_label,
+        effective_week_start_label: windowInfo.effective_week_start_label,
+        detected_bank_end_day: windowInfo.detected_bank_end_day,
+        detected_bank_end_label: windowInfo.detected_bank_end_label,
+        week_end_day_source: windowInfo.week_end_day_source,
+        week_end_drift: windowInfo.week_end_drift,
         auto_renew: settings.auto_renew,
         start_ts: windowInfo.current_start_ts,
         end_ts: windowInfo.current_end_ts,
@@ -1359,6 +1761,10 @@ class BudgetService {
       },
       current_week: {
         ...currentWeek,
+        flights: {
+          ...currentWeek.flights,
+          needed_per_day: flightsNeededPerDay
+        },
         planned_items_total: totalPlannedBudget,
         matched_spent: totalMatchedSpent,
         unbudgeted_spent: unbudgetedSpent,
@@ -1370,6 +1776,7 @@ class BudgetService {
           items: unsoldTravelItems.slice(0, 8)
         }
       },
+      flights_destinations: TRAVEL_DESTINATIONS,
       weeks,
       budget_items: enrichedBudgetItems,
       presets,

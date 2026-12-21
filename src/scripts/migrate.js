@@ -240,7 +240,13 @@ CREATE TABLE IF NOT EXISTS user_properties_state (
 CREATE TABLE IF NOT EXISTS user_budget_settings (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     weekly_savings_goal NUMERIC(16, 2) NOT NULL DEFAULT 5000000,
+    weekly_income_goal NUMERIC(16, 2) NOT NULL DEFAULT 0,
     weekly_expense_budget NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    vault_emergency_target NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    travel_accounting_mode VARCHAR(20) NOT NULL DEFAULT 'net_profit',
+    week_end_day INT,
+    weekly_flights_goal INT NOT NULL DEFAULT 0,
+    flights_goal_country_id INT,
     auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
     cycle_mode VARCHAR(20) NOT NULL DEFAULT 'calendar_week',
     include_travel_costs_in_expense BOOLEAN NOT NULL DEFAULT TRUE,
@@ -316,6 +322,14 @@ async function runMigration() {
     await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS rehab_cost_discount_pct NUMERIC(5, 2) NOT NULL DEFAULT 0`);
     await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS planned_xan_per_day INT NOT NULL DEFAULT 2`);
     await client.query(`ALTER TABLE user_addiction_state ADD COLUMN IF NOT EXISTS rehab_threshold_ap INT NOT NULL DEFAULT 100`);
+
+    // Ensure waterfall goal & weekday columns exist on user_budget_settings
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_income_goal NUMERIC(16, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS vault_emergency_target NUMERIC(16, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS travel_accounting_mode VARCHAR(20) NOT NULL DEFAULT 'net_profit'`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS week_end_day INT`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_flights_goal INT NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS flights_goal_country_id INT`);
 
     // Ensure owner account exists with UUID and bcrypt hashed password
     let ownerRes = await client.query(`SELECT id, torn_api_key FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`, [OWNER_EMAIL]);

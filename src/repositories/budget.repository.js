@@ -8,7 +8,13 @@ async function ensureBudgetTables() {
       CREATE TABLE IF NOT EXISTS user_budget_settings (
         user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         weekly_savings_goal NUMERIC(16, 2) NOT NULL DEFAULT 5000000,
+        weekly_income_goal NUMERIC(16, 2) NOT NULL DEFAULT 0,
         weekly_expense_budget NUMERIC(16, 2) NOT NULL DEFAULT 0,
+        vault_emergency_target NUMERIC(16, 2) NOT NULL DEFAULT 0,
+        travel_accounting_mode VARCHAR(20) NOT NULL DEFAULT 'net_profit',
+        week_end_day INT,
+        weekly_flights_goal INT NOT NULL DEFAULT 0,
+        flights_goal_country_id INT,
         auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
         cycle_mode VARCHAR(20) NOT NULL DEFAULT 'calendar_week',
         include_travel_costs_in_expense BOOLEAN NOT NULL DEFAULT TRUE,
@@ -21,6 +27,13 @@ async function ensureBudgetTables() {
         weekly_reinvest_override NUMERIC(16, 2),
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_income_goal NUMERIC(16, 2) NOT NULL DEFAULT 0;
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS vault_emergency_target NUMERIC(16, 2) NOT NULL DEFAULT 0;
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS travel_accounting_mode VARCHAR(20) NOT NULL DEFAULT 'net_profit';
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS week_end_day INT;
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_flights_goal INT NOT NULL DEFAULT 0;
+      ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS flights_goal_country_id INT;
 
       CREATE TABLE IF NOT EXISTS user_budget_items (
         id SERIAL PRIMARY KEY,
@@ -47,6 +60,7 @@ async function ensureBudgetTables() {
 
 const VALID_CYCLE_MODES = new Set(['calendar_week', 'bank_cycle']);
 const VALID_TERMS = new Set(['auto', '1w', '2w', '1m', '2m', '3m']);
+const VALID_TRAVEL_MODES = new Set(['net_profit', 'gross']);
 const VALID_CATEGORIES = new Set(['drug', 'candy', 'alcohol', 'medical', 'travel', 'operating', 'item', 'other']);
 
 async function getSettings(userId) {
@@ -66,9 +80,53 @@ async function upsertSettings(userId, patch = {}) {
     ? Math.max(0, parseFloat(patch.weekly_savings_goal) || 0)
     : parseFloat(existing?.weekly_savings_goal ?? 5000000);
 
+  const weeklyIncomeGoal = patch.weekly_income_goal !== undefined
+    ? Math.max(0, parseFloat(patch.weekly_income_goal) || 0)
+    : parseFloat(existing?.weekly_income_goal ?? 0);
+
   const weeklyExpenseBudget = patch.weekly_expense_budget !== undefined
     ? Math.max(0, parseFloat(patch.weekly_expense_budget) || 0)
     : parseFloat(existing?.weekly_expense_budget ?? 0);
+
+  const vaultEmergencyTarget = patch.vault_emergency_target !== undefined
+    ? Math.max(0, parseFloat(patch.vault_emergency_target) || 0)
+    : parseFloat(existing?.vault_emergency_target ?? 0);
+
+  const travelAccountingMode = patch.travel_accounting_mode !== undefined && VALID_TRAVEL_MODES.has(patch.travel_accounting_mode)
+    ? patch.travel_accounting_mode
+    : (existing?.travel_accounting_mode || 'net_profit');
+
+  let weekEndDay;
+  if (patch.week_end_day !== undefined) {
+    if (patch.week_end_day === null || patch.week_end_day === '' || patch.week_end_day === 'auto') {
+      weekEndDay = null;
+    } else {
+      const parsed = parseInt(patch.week_end_day, 10);
+      weekEndDay = (!isNaN(parsed) && parsed >= 0 && parsed <= 6) ? parsed : null;
+    }
+  } else {
+    weekEndDay = (existing?.week_end_day !== null && existing?.week_end_day !== undefined)
+      ? parseInt(existing.week_end_day, 10)
+      : null;
+  }
+
+  const weeklyFlightsGoal = patch.weekly_flights_goal !== undefined
+    ? Math.max(0, Math.min(200, parseInt(patch.weekly_flights_goal, 10) || 0))
+    : Math.max(0, parseInt(existing?.weekly_flights_goal || 0, 10) || 0);
+
+  let flightsGoalCountryId;
+  if (patch.flights_goal_country_id !== undefined) {
+    if (patch.flights_goal_country_id === null || patch.flights_goal_country_id === '' || patch.flights_goal_country_id === 'all' || Number(patch.flights_goal_country_id) === 0) {
+      flightsGoalCountryId = null;
+    } else {
+      const parsed = parseInt(patch.flights_goal_country_id, 10);
+      flightsGoalCountryId = (!isNaN(parsed) && parsed >= 2 && parsed <= 12) ? parsed : null;
+    }
+  } else {
+    flightsGoalCountryId = (existing?.flights_goal_country_id !== null && existing?.flights_goal_country_id !== undefined)
+      ? parseInt(existing.flights_goal_country_id, 10)
+      : null;
+  }
 
   const autoRenew = patch.auto_renew !== undefined
     ? Boolean(patch.auto_renew)
@@ -80,7 +138,7 @@ async function upsertSettings(userId, patch = {}) {
 
   const includeTravelCosts = patch.include_travel_costs_in_expense !== undefined
     ? Boolean(patch.include_travel_costs_in_expense)
-    : (existing ? Boolean(existing.include_travel_costs_in_expense) : true);
+    : (travelAccountingMode === 'gross');
 
   const bankTermPreference = patch.bank_term_preference !== undefined && VALID_TERMS.has(patch.bank_term_preference)
     ? patch.bank_term_preference
@@ -96,14 +154,22 @@ async function upsertSettings(userId, patch = {}) {
 
   const res = await db.query(
     `INSERT INTO user_budget_settings (
-       user_id, weekly_savings_goal, weekly_expense_budget, auto_renew,
+       user_id, weekly_savings_goal, weekly_income_goal, weekly_expense_budget,
+       vault_emergency_target, travel_accounting_mode, week_end_day,
+       weekly_flights_goal, flights_goal_country_id, auto_renew,
        cycle_mode, include_travel_costs_in_expense, bank_term_preference,
        weekly_reinvest_override, updated_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP)
      ON CONFLICT (user_id) DO UPDATE SET
        weekly_savings_goal = EXCLUDED.weekly_savings_goal,
+       weekly_income_goal = EXCLUDED.weekly_income_goal,
        weekly_expense_budget = EXCLUDED.weekly_expense_budget,
+       vault_emergency_target = EXCLUDED.vault_emergency_target,
+       travel_accounting_mode = EXCLUDED.travel_accounting_mode,
+       week_end_day = EXCLUDED.week_end_day,
+       weekly_flights_goal = EXCLUDED.weekly_flights_goal,
+       flights_goal_country_id = EXCLUDED.flights_goal_country_id,
        auto_renew = EXCLUDED.auto_renew,
        cycle_mode = EXCLUDED.cycle_mode,
        include_travel_costs_in_expense = EXCLUDED.include_travel_costs_in_expense,
@@ -114,7 +180,13 @@ async function upsertSettings(userId, patch = {}) {
     [
       userId,
       weeklySavingsGoal,
+      weeklyIncomeGoal,
       weeklyExpenseBudget,
+      vaultEmergencyTarget,
+      travelAccountingMode,
+      weekEndDay,
+      weeklyFlightsGoal,
+      flightsGoalCountryId,
       autoRenew,
       cycleMode,
       includeTravelCosts,
@@ -297,7 +369,7 @@ async function getBudgetLogsSince(userId, sinceTimestamp) {
        AND timestamp >= $2
        AND (
          log_code IN (
-           4201, 1112, 1225, 4200, 4500, 5010, 5920, 6001, 5320, 5970, 6005,
+           4201, 1112, 1225, 4200, 4500, 5010, 5920, 6000, 6001, 5320, 5970, 6005,
            1113, 4210, 5450, 5451,
            6220, 6221, 9015, 6774, 6795, 6712, 5371, 8155, 8156,
            4440, 4441, 4444, 4445
@@ -315,6 +387,17 @@ async function getBudgetLogsSince(userId, sinceTimestamp) {
   return res.rows;
 }
 
+async function getVaultLogsSince(userId, sinceTimestamp = 0) {
+  const res = await db.query(
+    `SELECT log_id, timestamp, action_type, amount, balance_after
+     FROM faction_vault_logs
+     WHERE user_id = $1 AND timestamp >= $2
+     ORDER BY timestamp ASC`,
+    [userId, sinceTimestamp]
+  );
+  return res.rows;
+}
+
 module.exports = {
   ensureBudgetTables,
   getSettings,
@@ -326,5 +409,6 @@ module.exports = {
   updateBudgetItem,
   deleteBudgetItem,
   getBankSnapshotHistory,
-  getBudgetLogsSince
+  getBudgetLogsSince,
+  getVaultLogsSince
 };
