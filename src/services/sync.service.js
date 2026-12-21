@@ -11,6 +11,7 @@ const warRepo = require('../repositories/war.repository');
 const addictionRepo = require('../repositories/addiction.repository');
 const transfersRepo = require('../repositories/transfers.repository');
 const propertiesRepo = require('../repositories/properties.repository');
+const budgetRepo = require('../repositories/budget.repository');
 const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
 
 class SyncService {
@@ -494,6 +495,41 @@ class SyncService {
       });
     } catch (propErr) {
       console.error(`Failed to update property state for user ${userId}:`, propErr.message);
+    }
+
+    // Persist live Torn City bank APR rates (cached 6h), Bank Interest merits, TCI stock block, and bank cap
+    try {
+      const bankMerits = Math.min(10, Math.max(0, parseInt(tornData.merits?.['Bank Interest'], 10) || 0));
+      const companyType = parseInt(tornData.job?.company_type, 10) || 0;
+      const companyRating = parseInt(tornData.job?.rating ?? tornData.company?.rating, 10) || 0;
+      const bankCap = (companyType === 28 && companyRating >= 10) ? 3000000000 : 2000000000;
+
+      const ratesStale = await budgetRepo.isBankRatesStale(userId, 6);
+      let bankBaseRates = null;
+      let hasTciStock = null;
+      let ratesRefreshed = false;
+
+      if (ratesStale) {
+        const rl = tornApiService.getRateLimitStatus(userId);
+        if (rl.remaining > 15) {
+          bankBaseRates = await tornApiService.fetchBankRates(apiKey, userId).catch(() => null);
+          if (bankBaseRates) ratesRefreshed = true;
+        }
+        const rl2 = tornApiService.getRateLimitStatus(userId);
+        if (rl2.remaining > 15) {
+          hasTciStock = await tornApiService.fetchUserTciStatus(apiKey, userId).catch(() => null);
+        }
+      }
+
+      await budgetRepo.upsertBankRateMeta(userId, {
+        bank_base_rates: bankBaseRates,
+        bank_merits: bankMerits,
+        has_tci_stock: hasTciStock,
+        bank_cap: bankCap,
+        rates_refreshed: ratesRefreshed
+      });
+    } catch (bankMetaErr) {
+      console.error(`Failed to update bank rate metadata for user ${userId}:`, bankMetaErr.message);
     }
 
     await usersRepo.updateLastSyncedAt(userId, now);
