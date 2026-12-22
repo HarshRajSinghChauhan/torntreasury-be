@@ -9,6 +9,16 @@ async function getDashboardAnalytics(req, res, next) {
   }
 }
 
+async function getSalesLedger(req, res, next) {
+  try {
+    const data = await analyticsService.getSalesLedger(req.user.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
-  getDashboardAnalytics
+  getDashboardAnalytics,
+  getSalesLedger
 };
