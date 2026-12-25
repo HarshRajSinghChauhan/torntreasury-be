@@ -164,7 +164,7 @@ class BankService {
   }
 
   static async getHistory(userId, page = 1, limit = 10) {
-    return await bankRepo.getInvestmentHistory(userId, page, limit);
+    return await bankRepo.getInvestmentHistoryPaginated(userId, page, limit);
   }
 }
 

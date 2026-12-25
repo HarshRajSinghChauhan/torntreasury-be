@@ -9,7 +9,22 @@ async function getActiveInvestment(userId) {
   return result.rows[0] || null;
 }
 
-async function getInvestmentHistory(userId, page = 1, limit = DEFAULT_LIMIT) {
+async function fetchBankHistoryRows(userId, limit, offset = 0) {
+  const result = await db.query(
+    `SELECT * FROM bank_investments
+     WHERE user_id = $1
+     ORDER BY started_timestamp DESC, id DESC
+     LIMIT $2 OFFSET $3`,
+    [userId, limit, offset]
+  );
+  return result.rows;
+}
+
+async function getInvestmentHistory(userId, limit = 20) {
+  return await fetchBankHistoryRows(userId, limit, 0);
+}
+
+async function getInvestmentHistoryPaginated(userId, page = 1, limit = DEFAULT_LIMIT) {
   const countRes = await db.query(
     `SELECT COUNT(*)::int AS total FROM bank_investments WHERE user_id = $1`,
     [userId]
@@ -17,17 +32,10 @@ async function getInvestmentHistory(userId, page = 1, limit = DEFAULT_LIMIT) {
   const total = countRes.rows[0]?.total || 0;
   const pagination = buildPaginationMeta(total, page, limit);
   const safeOffset = (pagination.page - 1) * pagination.limit;
-
-  const result = await db.query(
-    `SELECT * FROM bank_investments
-     WHERE user_id = $1
-     ORDER BY started_timestamp DESC, id DESC
-     LIMIT $2 OFFSET $3`,
-    [userId, pagination.limit, safeOffset]
-  );
+  const items = await fetchBankHistoryRows(userId, pagination.limit, safeOffset);
 
   return {
-    items: result.rows,
+    items,
     pagination
   };
 }
@@ -92,6 +100,7 @@ async function getRecentBankLogs(userId) {
 module.exports = {
   getActiveInvestment,
   getInvestmentHistory,
+  getInvestmentHistoryPaginated,
   saveBankInvestment,
   closeActiveInvestments,
   getRecentBankLogs
