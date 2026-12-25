@@ -3,6 +3,7 @@ const { getItemInfo } = require('../config/tornItemsCatalog');
 const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
 const propertiesRepo = require('../repositories/properties.repository');
 const { extractTradeEvents } = require('../utils/tradeParser');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 const SHOP_NAMES = {
   101: 'Super Store',
@@ -25,7 +26,7 @@ class ExpensesService {
   /**
    * Parses all purchase & spending logs from archived_logs into structured expense records.
    */
-  static async getExpensesOverview(userId) {
+  static async getExpensesOverview(userId, { page = 1, limit = DEFAULT_LIMIT, view = 'grouped', channel = 'all', search = '' } = {}) {
     const [res, propertyCatalog] = await Promise.all([
       db.query(`
         SELECT log_id, timestamp, log_code, category, title, data_payload
@@ -465,6 +466,28 @@ class ExpensesService {
         total: round2(d.total)
       }));
 
+    const activeView = view === 'transactions' ? 'transactions' : 'grouped';
+    const activeChannel = String(channel || 'all').toLowerCase();
+    const q = String(search || '').trim().toLowerCase();
+
+    const sourceList = activeView === 'grouped' ? itemBreakdown : transactions;
+    const filteredList = sourceList.filter((row) => {
+      if (activeChannel !== 'all' && row.channel !== activeChannel) return false;
+      if (!q) return true;
+      return (
+        (row.item_name || '').toLowerCase().includes(q) ||
+        (row.source || '').toLowerCase().includes(q) ||
+        (row.country || '').toLowerCase().includes(q) ||
+        (row.channel_label || '').toLowerCase().includes(q)
+      );
+    });
+
+    const filteredTotal = filteredList.reduce(
+      (sum, row) => sum + (row.total_spent ?? row.cost_total ?? 0),
+      0
+    );
+    const paged = paginateArray(filteredList, page, limit);
+
     return {
       summary: {
         total_spent: round2(totalSpent),
@@ -479,9 +502,14 @@ class ExpensesService {
         transaction_count: transactions.length
       },
       by_channel: byChannel,
-      daily_expenses: dailyExpenses,
-      item_breakdown: itemBreakdown,
-      transactions
+      counts: {
+        grouped: itemBreakdown.length,
+        transactions: transactions.length
+      },
+      view: activeView,
+      filtered_total: round2(filteredTotal),
+      items: paged.items,
+      pagination: paged.pagination
     };
   }
 }

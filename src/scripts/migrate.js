@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS muggings (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_muggings_timestamp ON muggings(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_muggings_user_ts ON muggings(user_id, timestamp DESC, id DESC);
 
 -- 4. Faction Vault Transactions
 CREATE TABLE IF NOT EXISTS faction_vault_logs (
@@ -81,6 +82,7 @@ CREATE TABLE IF NOT EXISTS faction_vault_logs (
     balance_after NUMERIC(16, 2),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_vault_user_ts ON faction_vault_logs(user_id, timestamp DESC, id DESC);
 
 -- 5. Complete Financial Activity Logs
 CREATE TABLE IF NOT EXISTS archived_logs (
@@ -96,6 +98,7 @@ CREATE TABLE IF NOT EXISTS archived_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_archived_logs_timestamp ON archived_logs(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_archived_logs_code ON archived_logs(log_code);
+CREATE INDEX IF NOT EXISTS idx_archived_logs_user_ts ON archived_logs(user_id, timestamp DESC, id DESC);
 
 -- 6. Itemized Inventory & COGS Matching
 CREATE TABLE IF NOT EXISTS inventory_items (
@@ -124,6 +127,7 @@ CREATE TABLE IF NOT EXISTS cayman_logs (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_cayman_logs_timestamp ON cayman_logs(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_cayman_user_ts ON cayman_logs(user_id, timestamp DESC, id DESC);
 
 -- 8. Ranked War Scoreboards
 CREATE TABLE IF NOT EXISTS ranked_wars (

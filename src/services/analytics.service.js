@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { getItemInfo } = require('../config/tornItemsCatalog');
 const { extractTradeEvents } = require('../utils/tradeParser');
 const transfersRepo = require('../repositories/transfers.repository');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 function toUtcDateStr(unixSec) {
   return new Date(unixSec * 1000).toISOString().slice(0, 10);
@@ -251,11 +252,9 @@ class AnalyticsService {
   }
 
   /**
-   * Builds the full Trade & Item Market sales ledger:
-   * - Trade: lifetime summary, 30-day & 7-day daily series, per-player breakdown, and individual trade list
-   * - Item Market: lifetime summary, 30-day & 7-day daily series, and top items breakdown
+   * Builds raw Trade & Item Market sales datasets for a user.
    */
-  static async getSalesLedger(userId) {
+  static async _computeSalesLedgerData(userId) {
     const nowSec = Math.floor(Date.now() / 1000);
     const nowDate = new Date(nowSec * 1000);
     const todayUtcMidnightMs = Date.UTC(
@@ -589,6 +588,80 @@ class AnalyticsService {
         series_7d: formatSeries(marketDaily7),
         items: marketItems
       }
+    };
+  }
+
+  static async getSalesLedger(
+    userId,
+    {
+      playersPage = 1,
+      playersLimit = DEFAULT_LIMIT,
+      playerSearch = '',
+      itemsPage = 1,
+      itemsLimit = DEFAULT_LIMIT,
+      itemSearch = ''
+    } = {}
+  ) {
+    const raw = await this._computeSalesLedgerData(userId);
+    const pQuery = String(playerSearch || '').trim().toLowerCase();
+    const iQuery = String(itemSearch || '').trim().toLowerCase();
+
+    const filteredPlayers = raw.trade.players
+      .filter((p) => {
+        if (!pQuery) return true;
+        return (
+          (p.player_name || '').toLowerCase().includes(pQuery) ||
+          String(p.player_id || '').includes(pQuery)
+        );
+      })
+      .map(({ trades: _omitTrades, ...summaryRow }) => summaryRow);
+
+    const filteredItems = raw.item_market.items.filter((it) => {
+      if (!iQuery) return true;
+      return (it.item_name || '').toLowerCase().includes(iQuery);
+    });
+
+    const pagedPlayers = paginateArray(filteredPlayers, playersPage, playersLimit);
+    const pagedItems = paginateArray(filteredItems, itemsPage, itemsLimit);
+
+    return {
+      trade: {
+        summary: raw.trade.summary,
+        series_30d: raw.trade.series_30d,
+        series_7d: raw.trade.series_7d,
+        players: pagedPlayers.items,
+        players_pagination: pagedPlayers.pagination
+      },
+      item_market: {
+        summary: raw.item_market.summary,
+        series_30d: raw.item_market.series_30d,
+        series_7d: raw.item_market.series_7d,
+        items: pagedItems.items,
+        items_pagination: pagedItems.pagination
+      }
+    };
+  }
+
+  static async getPlayerTrades(userId, playerKey, { page = 1, limit = DEFAULT_LIMIT } = {}) {
+    const raw = await this._computeSalesLedgerData(userId);
+    const targetKey = String(playerKey || '').trim();
+    const found = raw.trade.players.find((p) => p.player_key === targetKey);
+
+    if (!found) {
+      return {
+        player: null,
+        trades: [],
+        pagination: paginateArray([], page, limit).pagination
+      };
+    }
+
+    const { trades, ...playerSummary } = found;
+    const paged = paginateArray(trades, page, limit);
+
+    return {
+      player: playerSummary,
+      trades: paged.items,
+      pagination: paged.pagination
     };
   }
 }

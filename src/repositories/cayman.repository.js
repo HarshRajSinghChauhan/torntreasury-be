@@ -1,11 +1,27 @@
 const db = require('../config/db');
+const { buildPaginationMeta, DEFAULT_LIMIT } = require('../utils/pagination');
 
-async function getCaymanLogs({ userId, limit = 50 } = {}) {
-  const result = await db.query(
-    `SELECT * FROM cayman_logs WHERE user_id = $1 ORDER BY timestamp DESC, id DESC LIMIT $2`,
-    [userId, limit]
+async function getCaymanLogs({ userId, page = 1, limit = DEFAULT_LIMIT } = {}) {
+  const countRes = await db.query(
+    `SELECT COUNT(*)::int AS total FROM cayman_logs WHERE user_id = $1`,
+    [userId]
   );
-  return result.rows;
+  const total = countRes.rows[0]?.total || 0;
+  const pagination = buildPaginationMeta(total, page, limit);
+  const safeOffset = (pagination.page - 1) * pagination.limit;
+
+  const result = await db.query(
+    `SELECT * FROM cayman_logs
+     WHERE user_id = $1
+     ORDER BY timestamp DESC, id DESC
+     LIMIT $2 OFFSET $3`,
+    [userId, pagination.limit, safeOffset]
+  );
+
+  return {
+    rows: result.rows,
+    pagination
+  };
 }
 
 async function getCaymanSummary(userId) {

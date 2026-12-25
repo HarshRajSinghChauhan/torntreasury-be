@@ -1,19 +1,37 @@
 const db = require('../config/db');
+const { buildPaginationMeta, DEFAULT_LIMIT } = require('../utils/pagination');
 
-async function getMuggings({ userId, limit = 50, isIncoming = null }) {
-  let queryText = `SELECT * FROM muggings WHERE user_id = $1`;
+async function getMuggings({ userId, page = 1, limit = DEFAULT_LIMIT, isIncoming = null }) {
+  const whereClauses = ['user_id = $1'];
   const params = [userId];
 
   if (isIncoming !== null) {
     params.push(isIncoming);
-    queryText += ` AND is_incoming = $${params.length}`;
+    whereClauses.push(`is_incoming = $${params.length}`);
   }
 
-  queryText += ` ORDER BY timestamp DESC LIMIT $${params.length + 1}`;
-  params.push(limit);
+  const whereSql = whereClauses.join(' AND ');
+  const countRes = await db.query(
+    `SELECT COUNT(*)::int AS total FROM muggings WHERE ${whereSql}`,
+    params
+  );
 
-  const result = await db.query(queryText, params);
-  return result.rows;
+  const total = countRes.rows[0]?.total || 0;
+  const pagination = buildPaginationMeta(total, page, limit);
+  const safeOffset = (pagination.page - 1) * pagination.limit;
+
+  const result = await db.query(
+    `SELECT * FROM muggings
+     WHERE ${whereSql}
+     ORDER BY timestamp DESC, id DESC
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, pagination.limit, safeOffset]
+  );
+
+  return {
+    rows: result.rows,
+    pagination
+  };
 }
 
 async function getMuggingsSummary(userId) {

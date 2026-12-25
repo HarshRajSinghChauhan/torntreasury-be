@@ -1,4 +1,5 @@
 const addictionRepo = require('../repositories/addiction.repository');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 const DRUG_BASE_AP = {
   2200: { name: 'Cannabis', baseAp: 1, isOd: false },
@@ -448,7 +449,7 @@ function calibrateMitigationFromAnchors(logs, nowSec) {
 }
 
 class AddictionService {
-  static async getOverview(userId) {
+  static async getOverview(userId, { page = 1, limit = DEFAULT_LIMIT, filter = 'all' } = {}) {
     const nowSec = Math.floor(Date.now() / 1000);
     const [state, logs] = await Promise.all([
       addictionRepo.getAddictionState(userId),
@@ -589,6 +590,26 @@ class AddictionService {
     );
     const activeScenario = scenarioOptions.find((s) => s.xan_per_day === plannedXanPerDay) || scenarioOptions[1];
 
+    const activeFilter = String(filter || 'all').toLowerCase();
+    const eventCounts = {
+      all: sim.events.length,
+      drugs: 0,
+      reduction: 0,
+      decay: 0
+    };
+    const filteredEvents = [];
+    for (const ev of sim.events) {
+      if (ev.type === 'drug' || ev.type === 'overdose') eventCounts.drugs += 1;
+      if (ev.type === 'jp_reduction' || ev.type === 'rehab') eventCounts.reduction += 1;
+      if (ev.type === 'decay') eventCounts.decay += 1;
+
+      if (activeFilter === 'drugs' && ev.type !== 'drug' && ev.type !== 'overdose') continue;
+      if (activeFilter === 'reduction' && ev.type !== 'jp_reduction' && ev.type !== 'rehab') continue;
+      if (activeFilter === 'decay' && ev.type !== 'decay') continue;
+      filteredEvents.push(ev);
+    }
+    const pagedEvents = paginateArray(filteredEvents, page, limit);
+
     return {
       current_ap: sim.currentAp,
       effective_mitigation_pct: effectiveMitigationPct,
@@ -651,7 +672,9 @@ class AddictionService {
       },
       stats: sim.stats,
       daily_series: dailySeries,
-      events: sim.events.slice(0, 60)
+      event_counts: eventCounts,
+      events: pagedEvents.items,
+      pagination: pagedEvents.pagination
     };
   }
 

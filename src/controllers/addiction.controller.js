@@ -1,8 +1,12 @@
 const addictionService = require('../services/addiction.service');
+const { parsePaginationParams } = require('../utils/pagination');
 
 async function getAddictionOverview(req, res, next) {
   try {
-    const data = await addictionService.getOverview(req.user.id);
+    const { page, limit } = parsePaginationParams(req.query);
+    const filter = req.query.filter || 'all';
+
+    const data = await addictionService.getOverview(req.user.id, { page, limit, filter });
     res.json({ success: true, data });
   } catch (err) {
     next(err);

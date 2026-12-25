@@ -1,19 +1,52 @@
 const db = require('../config/db');
+const { buildPaginationMeta, DEFAULT_LIMIT } = require('../utils/pagination');
 
-async function getArchivedLogs({ userId, limit = 50, category = null, offset = 0 }) {
-  let queryText = `SELECT * FROM archived_logs WHERE user_id = $1`;
+async function getArchivedLogs({ userId, limit = DEFAULT_LIMIT, category = null, search = null, page = 1, offset = 0 }) {
+  const whereClauses = ['user_id = $1'];
   const params = [userId];
 
-  if (category) {
-    params.push(category);
-    queryText += ` AND category ILIKE $${params.length}`;
+  const cleanCategory = category && String(category).toLowerCase() !== 'all' ? String(category).trim() : null;
+  if (cleanCategory) {
+    params.push(cleanCategory);
+    whereClauses.push(`LOWER(COALESCE(NULLIF(category, ''), 'General')) = LOWER($${params.length})`);
   }
 
-  queryText += ` ORDER BY timestamp DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
-  params.push(limit, offset);
+  const cleanSearch = search ? String(search).trim() : '';
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    whereClauses.push(`(title ILIKE $${params.length} OR category ILIKE $${params.length})`);
+  }
 
-  const result = await db.query(queryText, params);
-  return result.rows;
+  const whereSql = whereClauses.join(' AND ');
+
+  const [countRes, categoriesRes] = await Promise.all([
+    db.query(`SELECT COUNT(*)::int AS total FROM archived_logs WHERE ${whereSql}`, params),
+    db.query(
+      `SELECT DISTINCT COALESCE(NULLIF(category, ''), 'General') AS category
+       FROM archived_logs
+       WHERE user_id = $1
+       ORDER BY category ASC`,
+      [userId]
+    )
+  ]);
+
+  const total = countRes.rows[0]?.total || 0;
+  const pagination = buildPaginationMeta(total, page || Math.floor(offset / limit) + 1, limit);
+  const safeOffset = (pagination.page - 1) * pagination.limit;
+
+  const dataRes = await db.query(
+    `SELECT * FROM archived_logs
+     WHERE ${whereSql}
+     ORDER BY timestamp DESC, id DESC
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, pagination.limit, safeOffset]
+  );
+
+  return {
+    logs: dataRes.rows,
+    categories: categoriesRes.rows.map((r) => r.category),
+    pagination
+  };
 }
 
 async function insertArchivedLogsBatch(userId, logsList) {

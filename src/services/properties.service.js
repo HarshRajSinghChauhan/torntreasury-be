@@ -1,5 +1,6 @@
 const propertiesRepo = require('../repositories/properties.repository');
 const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 function gcd(a, b) {
   let x = Math.abs(Math.round(a));
@@ -44,7 +45,7 @@ function inferDailyRateFromLogs(upkeepLogs) {
 }
 
 class PropertiesService {
-  static async getPropertiesOverview(userId) {
+  static async getPropertiesOverview(userId, { page = 1, limit = DEFAULT_LIMIT, view = 'overview', filter = 'all', search = '' } = {}) {
     const [catalogMap, userState, rawLogs] = await Promise.all([
       propertiesRepo.getPropertyCatalogMap(),
       propertiesRepo.getUserPropertiesState(userId),
@@ -228,6 +229,31 @@ class PropertiesService {
       ? activeRemaining + (estimatedAccruedDays * dailyRate)
       : null;
 
+    const activeView = view === 'logs' ? 'logs' : 'overview';
+    const activeFilter = String(filter || 'all').toLowerCase();
+    const q = String(search || '').trim().toLowerCase();
+
+    const filteredLogs = parsedLogs.filter((entry) => {
+      if (activeFilter === 'upkeep' && entry.event_type !== 'upkeep') return false;
+      if (activeFilter === 'other' && entry.event_type === 'upkeep') return false;
+      if (!q) return true;
+      return (
+        (entry.property_name || '').toLowerCase().includes(q) ||
+        (entry.title || '').toLowerCase().includes(q) ||
+        (entry.ownership || '').toLowerCase().includes(q) ||
+        String(entry.property_id || '').includes(q) ||
+        String(entry.property_type || '').includes(q)
+      );
+    });
+
+    const filteredLogTotalPaid = filteredLogs.reduce((sum, l) => sum + (l.upkeep_paid || 0), 0);
+    const pagedOverview = activeView === 'overview'
+      ? paginateArray(propertyBreakdown, page, limit)
+      : { items: [], pagination: null };
+    const pagedLogs = activeView === 'logs'
+      ? paginateArray(filteredLogs, page, limit)
+      : { items: [], pagination: null };
+
     return {
       summary: {
         total_upkeep_paid: totalUpkeepPaid,
@@ -248,8 +274,15 @@ class PropertiesService {
       },
       active_property: activeProperty,
       properties: liveProperties,
-      property_breakdown: propertyBreakdown,
-      logs: parsedLogs
+      counts: {
+        breakdown: propertyBreakdown.length,
+        logs: parsedLogs.length
+      },
+      view: activeView,
+      filtered_total_paid: filteredLogTotalPaid,
+      property_breakdown: pagedOverview.items,
+      logs: pagedLogs.items,
+      pagination: activeView === 'logs' ? pagedLogs.pagination : pagedOverview.pagination
     };
   }
 }

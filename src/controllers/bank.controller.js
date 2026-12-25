@@ -1,4 +1,5 @@
 const bankService = require('../services/bank.service');
+const { parsePaginationParams } = require('../utils/pagination');
 
 async function getActiveInvestment(req, res, next) {
   try {
@@ -11,8 +12,8 @@ async function getActiveInvestment(req, res, next) {
 
 async function getHistory(req, res, next) {
   try {
-    const limit = parseInt(req.query.limit, 10) || 20;
-    const data = await bankService.getHistory(req.user.id, limit);
+    const { page, limit } = parsePaginationParams(req.query);
+    const data = await bankService.getHistory(req.user.id, page, limit);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

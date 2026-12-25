@@ -1,4 +1,5 @@
 const transfersRepo = require('../repositories/transfers.repository');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 function parsePayload(raw) {
   if (!raw) return {};
@@ -16,7 +17,10 @@ class TransfersService {
   /**
    * Builds per-player and chronological views of direct non-trade player-to-player cash transfers.
    */
-  static async getTransfersOverview(userId) {
+  static async getTransfersOverview(
+    userId,
+    { page = 1, limit = DEFAULT_LIMIT, view = 'transfers', filter = 'all', playerKey = null, search = '' } = {}
+  ) {
     const rows = await transfersRepo.getPlayerTransferLogs(userId);
 
     const parsedRows = [];
@@ -137,6 +141,60 @@ class TransfersService {
       }))
       .sort((a, b) => b.total_volume - a.total_volume || b.last_timestamp - a.last_timestamp);
 
+    const activeView = view === 'players' ? 'players' : 'transfers';
+    const activeFilter = String(filter || 'all').toLowerCase();
+    const selectedKey = playerKey ? String(playerKey).trim() : null;
+    const q = String(search || '').trim().toLowerCase();
+
+    const selectedPlayerObj = selectedKey
+      ? byPlayer.find((p) => p.player_key === selectedKey) || null
+      : null;
+
+    const filteredTransfers = transfers.filter((tx) => {
+      if (selectedKey) {
+        const key = tx.player_id ? String(tx.player_id) : 'anonymous';
+        if (key !== selectedKey) return false;
+      }
+      if (activeFilter === 'sent' && tx.direction !== 'sent') return false;
+      if (activeFilter === 'received' && tx.direction !== 'received') return false;
+      if (activeFilter === 'anonymous' && !tx.is_anonymous) return false;
+      if (activeFilter === 'commented' && !tx.comment) return false;
+
+      if (!q) return true;
+      return (
+        (tx.player_name || '').toLowerCase().includes(q) ||
+        String(tx.player_id || '').includes(q) ||
+        (tx.torn_message || '').toLowerCase().includes(q) ||
+        (tx.comment || '').toLowerCase().includes(q) ||
+        (tx.send_method_label || '').toLowerCase().includes(q)
+      );
+    });
+
+    const filteredPlayers = byPlayer.filter((p) => {
+      if (activeFilter === 'sent' && p.sent_count === 0) return false;
+      if (activeFilter === 'received' && p.received_count === 0) return false;
+      if (activeFilter === 'anonymous' && !(p.methods_used || []).includes('anonymous')) return false;
+      if (activeFilter === 'commented' && (p.commented_count || 0) === 0) return false;
+
+      if (!q) return true;
+      return (
+        (p.player_name || '').toLowerCase().includes(q) ||
+        String(p.player_id || '').includes(q)
+      );
+    });
+
+    const filteredTotals = filteredTransfers.reduce(
+      (acc, tx) => {
+        if (tx.direction === 'sent') acc.sent += tx.amount;
+        else acc.received += tx.amount;
+        return acc;
+      },
+      { sent: 0, received: 0 }
+    );
+
+    const targetList = activeView === 'players' ? filteredPlayers : filteredTransfers;
+    const paged = paginateArray(targetList, page, limit);
+
     return {
       summary: {
         total_sent: totalSent,
@@ -149,8 +207,19 @@ class TransfersService {
         anonymous_count: anonymousCount,
         commented_count: commentedCount
       },
-      by_player: byPlayer,
-      transfers
+      counts: {
+        transfers: transfers.length,
+        players: byPlayer.length
+      },
+      selected_player: selectedPlayerObj
+        ? { player_key: selectedPlayerObj.player_key, player_name: selectedPlayerObj.player_name }
+        : selectedKey
+        ? { player_key: selectedKey, player_name: `Player [${selectedKey}]` }
+        : null,
+      filtered_totals: filteredTotals,
+      view: activeView,
+      items: paged.items,
+      pagination: paged.pagination
     };
   }
 

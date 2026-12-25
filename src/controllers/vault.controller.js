@@ -1,11 +1,12 @@
 const vaultService = require('../services/vault.service');
 const vaultRepo = require('../repositories/vault.repository');
 const wealthRepo = require('../repositories/wealth.repository');
+const { parsePaginationParams } = require('../utils/pagination');
 
 async function getVault(req, res, next) {
   try {
-    const limit = parseInt(req.query.limit, 10) || 50;
-    const data = await vaultService.getVaultOverview({ userId: req.user.id, limit });
+    const { page, limit } = parsePaginationParams(req.query);
+    const data = await vaultService.getVaultOverview({ userId: req.user.id, page, limit });
     res.json({ success: true, data });
   } catch (err) {
     next(err);

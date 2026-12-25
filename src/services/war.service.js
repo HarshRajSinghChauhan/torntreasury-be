@@ -1,4 +1,5 @@
 const warRepo = require('../repositories/war.repository');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
 
 const NON_WIN_RESULTS = new Set(['Lost', 'Assist', 'Escape', 'Timeout', 'Stalemate', 'Special']);
 
@@ -45,7 +46,19 @@ function formatWarMeta(w) {
 }
 
 class WarService {
-  static async getWarOverview(userId, requestedWarId = null) {
+  static async getWarOverview(
+    userId,
+    requestedWarId = null,
+    {
+      page = 1,
+      limit = DEFAULT_LIMIT,
+      view = 'hits',
+      filter = 'all',
+      search = '',
+      warsPage = 1,
+      warsLimit = DEFAULT_LIMIT
+    } = {}
+  ) {
     const rawWars = await warRepo.getRankedWarsWithSummary(userId);
     const wars = rawWars.map(formatWarMeta);
 
@@ -184,8 +197,42 @@ class WarService {
       }))
       .sort((a, b) => b.respect - a.respect || b.wins - a.wins);
 
+    const activeView = view === 'targets' ? 'targets' : 'hits';
+    const activeFilter = String(filter || 'all').toLowerCase();
+    const q = String(search || '').trim().toLowerCase();
+
+    const filteredHits = hits.filter((h) => {
+      if (activeFilter !== 'all' && h.category !== activeFilter) return false;
+      if (!q) return true;
+      return (
+        (h.defender_name || '').toLowerCase().includes(q) ||
+        (h.attacker_name || '').toLowerCase().includes(q) ||
+        (h.defender_faction_name || '').toLowerCase().includes(q) ||
+        (h.attacker_faction_name || '').toLowerCase().includes(q) ||
+        (h.result || '').toLowerCase().includes(q) ||
+        String(h.defender_id || '').includes(q)
+      );
+    });
+
+    const filteredTargets = byTarget.filter((t) => {
+      if (activeFilter === 'inside' && t.scope !== 'inside') return false;
+      if (activeFilter === 'outside' && t.scope !== 'outside') return false;
+      if (activeFilter === 'war_attempt' && (t.scope !== 'inside' || t.attempts === 0)) return false;
+      if (activeFilter === 'incoming') return false;
+      if (!q) return true;
+      return (
+        (t.defender_name || '').toLowerCase().includes(q) ||
+        (t.defender_faction_name || '').toLowerCase().includes(q) ||
+        String(t.defender_id || '').includes(q)
+      );
+    });
+
+    const pagedWars = paginateArray(wars, warsPage, warsLimit);
+    const pagedList = paginateArray(activeView === 'targets' ? filteredTargets : filteredHits, page, limit);
+
     return {
-      wars,
+      wars: pagedWars.items,
+      wars_pagination: pagedWars.pagination,
       selected_war: selectedWar,
       summary: {
         inside_hits: insideCount,
@@ -205,8 +252,16 @@ class WarService {
         respect_per_25e: totalOutgoing > 0 ? round2(totalRespect / totalOutgoing) : 0,
         max_chain: maxChain
       },
-      by_target: byTarget,
-      hits
+      counts: {
+        hits: hits.length,
+        targets: byTarget.length,
+        wars: wars.length
+      },
+      view: activeView,
+      by_target: activeView === 'targets' ? pagedList.items : [],
+      hits: activeView === 'hits' ? pagedList.items : [],
+      items: pagedList.items,
+      pagination: pagedList.pagination
     };
   }
 }

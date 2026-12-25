@@ -163,8 +163,8 @@ class BankService {
     });
   }
 
-  static async getHistory(userId, limit = 20) {
-    return await bankRepo.getInvestmentHistory(userId, limit);
+  static async getHistory(userId, page = 1, limit = 10) {
+    return await bankRepo.getInvestmentHistory(userId, page, limit);
   }
 }
 

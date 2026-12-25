@@ -1,7 +1,21 @@
 const inventoryRepo = require('../repositories/inventory.repository');
+const { paginateArray, DEFAULT_LIMIT } = require('../utils/pagination');
+
+const FLOWER_KEYWORDS = [
+  'flower', 'heather', 'violet', 'blossom', 'peony', 'edelweiss',
+  'orchid', 'rose', 'dahlia', 'crocus', 'tribulus'
+];
+
+function matchesLedgerCategory(itemName, category) {
+  const name = (itemName || '').toLowerCase();
+  if (category === 'plushies') return name.includes('plushie');
+  if (category === 'flowers') return FLOWER_KEYWORDS.some((kw) => name.includes(kw));
+  if (category === 'drugs') return name.includes('xanax') || name.includes('drug') || name.includes('vicodin');
+  return true;
+}
 
 class CogsService {
-  static async getLedgerOverview(userId) {
+  static async getLedgerOverview(userId, { page = 1, limit = DEFAULT_LIMIT, category = 'all', search = '' } = {}) {
     const rawItems = await inventoryRepo.getAllInventoryItems(userId);
 
     let totalCogs = 0;
@@ -9,6 +23,13 @@ class CogsService {
     let totalRealizedProfit = 0;
     let totalInStockValuation = 0;
     let totalFeesPaid = 0;
+
+    const categoryCounts = {
+      all: 0,
+      plushies: 0,
+      flowers: 0,
+      drugs: 0
+    };
 
     const items = rawItems.map(item => {
       const qtyBought = parseInt(item.qty_bought, 10) || 0;
@@ -36,6 +57,11 @@ class CogsService {
       totalInStockValuation += inStockValuation;
       totalFeesPaid += fees;
 
+      categoryCounts.all += 1;
+      if (matchesLedgerCategory(item.item_name, 'plushies')) categoryCounts.plushies += 1;
+      if (matchesLedgerCategory(item.item_name, 'flowers')) categoryCounts.flowers += 1;
+      if (matchesLedgerCategory(item.item_name, 'drugs')) categoryCounts.drugs += 1;
+
       return {
         id: item.id,
         item_id: item.item_id,
@@ -59,6 +85,20 @@ class CogsService {
 
     const overallRoi = totalCogs > 0 ? ((totalRealizedProfit / totalCogs) * 100) : 0;
 
+    const cleanCat = String(category || 'all').toLowerCase();
+    const cleanSearch = String(search || '').trim().toLowerCase();
+
+    const filteredItems = items.filter((item) => {
+      if (cleanCat !== 'all' && !matchesLedgerCategory(item.item_name, cleanCat)) return false;
+      if (!cleanSearch) return true;
+      return (
+        (item.item_name || '').toLowerCase().includes(cleanSearch) ||
+        (item.country || '').toLowerCase().includes(cleanSearch)
+      );
+    });
+
+    const paged = paginateArray(filteredItems, page, limit);
+
     return {
       summary: {
         total_revenue: Math.round(totalRevenue * 100) / 100,
@@ -69,7 +109,9 @@ class CogsService {
         overall_roi: parseFloat(overallRoi.toFixed(2)),
         item_count: items.length
       },
-      items
+      category_counts: categoryCounts,
+      items: paged.items,
+      pagination: paged.pagination
     };
   }
 }
