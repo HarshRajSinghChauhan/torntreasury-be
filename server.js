@@ -15,7 +15,7 @@ app.use(helmet({
 }));
 app.use(cors({
   origin: '*', // Allows access from Next.js local and deployed Vercel frontend
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-secret']
 }));
 app.use(express.json());
