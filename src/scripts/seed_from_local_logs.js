@@ -5,6 +5,7 @@ const logsRepo = require('../repositories/logs.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
 const vaultRepo = require('../repositories/vault.repository');
 const muggingsRepo = require('../repositories/muggings.repository');
+const { parseVaultLogEntry } = require('../utils/vaultLogParser');
 
 const LOGS_DIR = path.join(__dirname, '..', '..', 'data', 'logs');
 
@@ -49,29 +50,16 @@ async function run() {
     const logCode = parseInt(log.log_code, 10);
     const entryData = log.data || {};
 
-    // Vault deposits / withdrawals
-    if (logCode === 6726 || titleLower.includes('faction deposit')) {
-      const amount = parseFloat(entryData.money_deposited || entryData.money || entryData.amount || 0);
-      if (amount > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${log.log_id}`,
-          timestamp: log.timestamp,
-          action_type: 'deposit',
-          amount: amount,
-          balance_after: null
-        });
-      }
-    } else if (logCode === 6727 || logCode === 6736 || titleLower.includes('faction withdraw') || titleLower.includes('faction give money receive')) {
-      const amount = parseFloat(entryData.money_withdrawn || entryData.money_given || entryData.money || entryData.amount || 0);
-      if (amount > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${log.log_id}`,
-          timestamp: log.timestamp,
-          action_type: 'withdrawal',
-          amount: amount,
-          balance_after: null
-        });
-      }
+    // Vault deposits / withdrawals / balance updates (6726, 6736, 6738, 6795)
+    const vaultEvent = parseVaultLogEntry({
+      logId: log.log_id,
+      timestamp: log.timestamp,
+      logCode,
+      title: log.title,
+      data: entryData
+    });
+    if (vaultEvent) {
+      vaultLogsToInsert.push(vaultEvent);
     }
 
     // Muggings

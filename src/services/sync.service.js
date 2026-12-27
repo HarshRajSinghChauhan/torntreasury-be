@@ -13,6 +13,7 @@ const transfersRepo = require('../repositories/transfers.repository');
 const propertiesRepo = require('../repositories/properties.repository');
 const budgetRepo = require('../repositories/budget.repository');
 const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
+const { parseVaultLogEntry } = require('../utils/vaultLogParser');
 
 class SyncService {
   /**
@@ -149,61 +150,16 @@ class SyncService {
         }
       }
 
-      // Faction Vault transactions (6726, 6727, 6736, 6738)
-      if (logCode === 6726 || titleLower.includes('faction deposit')) {
-        const amount = parseFloat(entry.data?.money_deposited || entry.data?.money || entry.data?.amount || 0);
-        if (amount > 0) {
-          vaultLogsToInsert.push({
-            log_id: `vault_${logId}`,
-            timestamp: entry.timestamp,
-            action_type: 'deposit',
-            amount: amount,
-            balance_after: null
-          });
-        }
-      } else if (logCode === 6727 || titleLower.includes('faction withdraw')) {
-        const amount = parseFloat(entry.data?.money_withdrawn || entry.data?.money || entry.data?.amount || 0);
-        if (amount > 0) {
-          vaultLogsToInsert.push({
-            log_id: `vault_${logId}`,
-            timestamp: entry.timestamp,
-            action_type: 'withdrawal',
-            amount: amount,
-            balance_after: null
-          });
-        }
-      } else if (logCode === 6736 || titleLower.includes('faction give money receive')) {
-        const amount = parseFloat(entry.data?.money_given || entry.data?.money || entry.data?.amount || 0);
-        if (amount > 0) {
-          vaultLogsToInsert.push({
-            log_id: `vault_${logId}`,
-            timestamp: entry.timestamp,
-            action_type: 'withdrawal',
-            amount: amount,
-            balance_after: null
-          });
-        }
-      } else if (logCode === 6738 || titleLower.includes('faction money balance change receive')) {
-        const balBefore = parseFloat(entry.data?.balance_before || 0);
-        const balAfter = parseFloat(entry.data?.balance_after || 0);
-        const diff = balAfter - balBefore;
-        if (diff > 0) {
-          vaultLogsToInsert.push({
-            log_id: `vault_${logId}`,
-            timestamp: entry.timestamp,
-            action_type: 'deposit',
-            amount: diff,
-            balance_after: balAfter
-          });
-        } else if (diff < 0) {
-          vaultLogsToInsert.push({
-            log_id: `vault_${logId}`,
-            timestamp: entry.timestamp,
-            action_type: 'withdrawal',
-            amount: Math.abs(diff),
-            balance_after: balAfter
-          });
-        }
+      // Faction Vault transactions (6726, 6736, 6738, 6795)
+      const vaultEvent = parseVaultLogEntry({
+        logId,
+        timestamp: entry.timestamp,
+        logCode,
+        title: entry.title,
+        data: entry.data
+      });
+      if (vaultEvent) {
+        vaultLogsToInsert.push(vaultEvent);
       }
 
       // Cayman Offshore Bank deposits & withdrawals (6010, 6011)
@@ -362,11 +318,15 @@ class SyncService {
 
     const caymanBank = parseFloat(networth.cayman !== undefined ? networth.cayman : (tornData.cayman_bank || 0));
     let factionVault = 0;
-    if (networth.vault !== undefined && parseFloat(networth.vault) > 0) {
-      factionVault = parseFloat(networth.vault);
+    if (
+      tornData.v2_faction_money !== undefined &&
+      tornData.v2_faction_money !== null &&
+      Number.isFinite(Number(tornData.v2_faction_money))
+    ) {
+      factionVault = Math.max(0, parseFloat(tornData.v2_faction_money));
     } else {
       const vaultSummary = await vaultRepo.getVaultSummary(userId);
-      factionVault = parseFloat(vaultSummary.current_balance);
+      factionVault = Math.max(0, parseFloat(vaultSummary.current_balance) || 0);
     }
     const pointsValue = parseFloat(networth.points !== undefined ? networth.points : (parseFloat(tornData.points || 0) * 45000));
     const casinoChips = parseFloat(networth.piggybank !== undefined ? networth.piggybank : (tornData.casino_chips || 0));

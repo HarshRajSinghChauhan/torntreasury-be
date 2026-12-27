@@ -179,7 +179,7 @@ class TornApiService {
       RateLimitTracker.recordCall(null, userId);
       RateLimitTracker.recordCall(null, userId);
 
-      const [moneyRes, factionRes, propertiesRes] = await Promise.all([
+      const [moneyRes, factionRes, propertiesRes, v2MoneyData] = await Promise.all([
         fetch(`https://api.torn.com/user/?selections=money,networth,basic,profile,perks,merits,jobpoints,personalstats&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
         }),
@@ -188,7 +188,8 @@ class TornApiService {
         }).catch(() => null),
         fetch(`https://api.torn.com/user/?selections=properties&key=${apiKey}`, {
           headers: { 'User-Agent': 'TornTreasury/1.0' }
-        }).catch(() => null)
+        }).catch(() => null),
+        this.fetchV2UserMoney(apiKey, userId).catch(() => null)
       ]);
 
       RateLimitTracker.recordCall(moneyRes.headers, userId);
@@ -206,12 +207,18 @@ class TornApiService {
         this.fetchAttacksSince(apiKey, attacksFromTimestamp, userId, attacksFromTimestamp ? 10 : 20)
       ]);
 
+      const v2Faction = v2MoneyData?.money?.faction;
+      const parsedV2FactionMoney = (v2Faction && v2Faction.money !== undefined && v2Faction.money !== null)
+        ? parseFloat(v2Faction.money)
+        : null;
+
       const combined = {
         ...moneyData,
         attacks: attacksData || {},
         log: logData || {},
         faction_war_data: (factionData && !factionData.error) ? factionData : null,
         properties_data: (propertiesData && !propertiesData.error) ? (propertiesData.properties || {}) : null,
+        v2_faction_money: Number.isFinite(parsedV2FactionMoney) ? parsedV2FactionMoney : null,
         player_id: moneyData.player_id
       };
 
@@ -223,6 +230,25 @@ class TornApiService {
       console.error(`Failed to fetch from Torn API for user ${userId}:`, err.message);
       throw err;
     }
+  }
+
+  /**
+   * Fetches Torn API v2 /v2/user/money (non-fatal) for live faction vault money balance.
+   */
+  static async fetchV2UserMoney(apiKey, userId = 'global') {
+    if (!apiKey) return null;
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/v2/user/money?key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json || json.error || !json.money) return null;
+
+    return json;
   }
 
   /**

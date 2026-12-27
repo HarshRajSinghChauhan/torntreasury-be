@@ -5,6 +5,7 @@ const muggingsRepo = require('../repositories/muggings.repository');
 const vaultRepo = require('../repositories/vault.repository');
 const caymanRepo = require('../repositories/cayman.repository');
 const inventoryRepo = require('../repositories/inventory.repository');
+const { parseVaultLogEntry } = require('../utils/vaultLogParser');
 
 const REQUEST_DELAY_MS = 950; // ~63 req/min max, safely below Torn's 100/min limit
 
@@ -70,60 +71,15 @@ function parseDerivedEvents(rawLogsMap) {
       }
     }
 
-    if (logCode === 6726 || titleLower.includes('faction deposit')) {
-      const amount = parseFloat(entry.data?.money_deposited || entry.data?.money || entry.data?.amount || 0);
-      if (amount > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${logId}`,
-          timestamp: entry.timestamp,
-          action_type: 'deposit',
-          amount,
-          balance_after: null
-        });
-      }
-    } else if (logCode === 6727 || titleLower.includes('faction withdraw')) {
-      const amount = parseFloat(entry.data?.money_withdrawn || entry.data?.money || entry.data?.amount || 0);
-      if (amount > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${logId}`,
-          timestamp: entry.timestamp,
-          action_type: 'withdrawal',
-          amount,
-          balance_after: null
-        });
-      }
-    } else if (logCode === 6736 || titleLower.includes('faction give money receive')) {
-      const amount = parseFloat(entry.data?.money_given || entry.data?.money || entry.data?.amount || 0);
-      if (amount > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${logId}`,
-          timestamp: entry.timestamp,
-          action_type: 'withdrawal',
-          amount,
-          balance_after: null
-        });
-      }
-    } else if (logCode === 6738 || titleLower.includes('faction money balance change receive')) {
-      const balBefore = parseFloat(entry.data?.balance_before || 0);
-      const balAfter = parseFloat(entry.data?.balance_after || 0);
-      const diff = balAfter - balBefore;
-      if (diff > 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${logId}`,
-          timestamp: entry.timestamp,
-          action_type: 'deposit',
-          amount: diff,
-          balance_after: balAfter
-        });
-      } else if (diff < 0) {
-        vaultLogsToInsert.push({
-          log_id: `vault_${logId}`,
-          timestamp: entry.timestamp,
-          action_type: 'withdrawal',
-          amount: Math.abs(diff),
-          balance_after: balAfter
-        });
-      }
+    const vaultEvent = parseVaultLogEntry({
+      logId,
+      timestamp: entry.timestamp,
+      logCode,
+      title: entry.title,
+      data: entry.data
+    });
+    if (vaultEvent) {
+      vaultLogsToInsert.push(vaultEvent);
     }
 
     if (logCode === 6010 || titleLower.includes('offshore bank deposit')) {

@@ -34,7 +34,7 @@ async function getVaultSummary(userId) {
       WHERE user_id = $1
     ),
     anchor AS (
-      SELECT balance_after, timestamp
+      SELECT id, balance_after, timestamp
       FROM faction_vault_logs
       WHERE user_id = $1 AND balance_after IS NOT NULL
       ORDER BY timestamp DESC, id DESC
@@ -46,7 +46,8 @@ async function getVaultSummary(userId) {
         COALESCE(SUM(CASE WHEN f.action_type = 'withdrawal' THEN f.amount ELSE 0 END), 0) AS post_withdrawals
       FROM faction_vault_logs f
       CROSS JOIN anchor a
-      WHERE f.user_id = $1 AND f.timestamp > a.timestamp
+      WHERE f.user_id = $1
+        AND (f.timestamp > a.timestamp OR (f.timestamp = a.timestamp AND f.id > a.id))
     )
     SELECT
       t.total_deposited,
