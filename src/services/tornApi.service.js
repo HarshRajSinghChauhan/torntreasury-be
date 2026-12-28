@@ -371,6 +371,189 @@ class TornApiService {
 
     return Math.min(10, Math.max(0, parseInt(json.merits['Bank Interest'], 10) || 0));
   }
+
+  /**
+   * Fetches Torn City's full global item catalog in 1 API call (`torn/?selections=items`).
+   * Used strictly once per day (after Torn's ~03:15 TCT MV rollover).
+   */
+  static async fetchGlobalItemCatalog(apiKey, userId = 'global') {
+    if (!apiKey) return [];
+
+    RateLimitTracker.recordCall(null, userId);
+    const res = await fetch(`https://api.torn.com/torn/?selections=items&key=${apiKey}`, {
+      headers: { 'User-Agent': 'TornTreasury/1.0' }
+    });
+    RateLimitTracker.recordCall(res.headers, userId);
+
+    if (!res.ok) {
+      throw new Error(`Torn items HTTP ${res.status}`);
+    }
+
+    const json = await res.json();
+    if (json.error) {
+      throw new Error(`Torn API Error code ${json.error.code}: ${json.error.error}`);
+    }
+
+    const rawItems = json.items;
+    if (!rawItems || typeof rawItems !== 'object') return [];
+
+    const entries = Array.isArray(rawItems)
+      ? rawItems.map((item) => [item?.id, item])
+      : Object.entries(rawItems);
+
+    const parsed = [];
+    for (const [idKey, item] of entries) {
+      const itemId = parseInt(item?.id ?? idKey, 10);
+      if (!Number.isFinite(itemId) || itemId <= 0 || !item?.name) continue;
+
+      // Support both v1 flat fields and v2 nested value object
+      const mv = item.market_value !== undefined
+        ? Number(item.market_value)
+        : Number(item.value?.market_price ?? 0);
+      const buyPrice = item.buy_price !== undefined
+        ? Number(item.buy_price)
+        : Number(item.value?.buy_price ?? 0);
+      const sellPrice = item.sell_price !== undefined
+        ? Number(item.sell_price)
+        : Number(item.value?.sell_price ?? 0);
+
+      let isTradeable = true;
+      if (item.tradeable !== undefined) {
+        isTradeable = Boolean(Number(item.tradeable) || item.tradeable === true);
+      } else if (item.is_tradable !== undefined) {
+        isTradeable = Boolean(item.is_tradable);
+      }
+
+      parsed.push({
+        item_id: itemId,
+        name: String(item.name),
+        category: String(item.type || item.category || 'Other'),
+        buy_price: Number.isFinite(buyPrice) ? Math.max(0, Math.round(buyPrice)) : 0,
+        sell_price: Number.isFinite(sellPrice) ? Math.max(0, Math.round(sellPrice)) : 0,
+        market_value: Number.isFinite(mv) ? Math.max(0, Math.round(mv)) : 0,
+        is_tradeable: isTradeable
+      });
+    }
+
+    // Sanity guard: refuse partial/empty payloads so we never wipe out catalog pricing
+    if (parsed.length < 100) {
+      return [];
+    }
+    return parsed;
+  }
+
+  /**
+   * Fetches the authenticated user's live held inventory via Torn API v2 `/v2/user/inventory`.
+   * Because v2 requires one category (`cat`) per request, iterates categories in small paced batches
+   * and aggregates unique-UID stacks (weapons/armor) by `item_id`.
+   */
+  static async fetchUserInventory(apiKey, userId = 'global', categories = []) {
+    if (!apiKey) {
+      throw new Error('No Torn API Key configured for this account.');
+    }
+
+    const catList = Array.isArray(categories) && categories.length > 0
+      ? categories.filter((c) => c && c !== 'Unused')
+      : [
+          'Alcohol', 'Artifact', 'Book', 'Booster', 'Candy', 'Car',
+          'Clothing', 'Collectible', 'Defensive', 'Drug', 'Energy Drink',
+          'Enhancer', 'Flower', 'Jewelry', 'Material', 'Medical', 'Melee',
+          'Other', 'Plushie', 'Primary', 'Secondary', 'Special',
+          'Supply Pack', 'Temporary', 'Tool'
+        ];
+
+    const FATAL_CODES = new Set([1, 2, 10, 13, 16, 18]);
+    const aggregated = new Map();
+    let categoriesFetched = 0;
+
+    const fetchCategory = async (cat) => {
+      const limit = 100;
+      const maxPages = 5;
+      let offset = 0;
+
+      for (let page = 0; page < maxPages; page++) {
+        let rl = RateLimitTracker.getStatus(userId);
+        if (rl.remaining <= 10) {
+          const waitMs = Math.min(15, Math.max(2, rl.reset_in_seconds || 5)) * 1000;
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+
+        const url = `https://api.torn.com/v2/user/inventory?cat=${encodeURIComponent(cat)}&limit=${limit}&offset=${offset}&key=${apiKey}`;
+        RateLimitTracker.recordCall(null, userId);
+        const res = await fetch(url, { headers: { 'User-Agent': 'TornTreasury/1.0' } });
+        RateLimitTracker.recordCall(res.headers, userId);
+
+        const json = await res.json().catch(() => null);
+        if (!json) break;
+
+        if (json.error) {
+          const code = parseInt(json.error.code, 10);
+          if (FATAL_CODES.has(code)) {
+            throw new Error(`Torn API Error code ${code}: ${json.error.error}`);
+          }
+          // Code 21 = incorrect/unsupported category on v2 inventory; skip gracefully
+          if (code === 21) return false;
+          // Rate limit hit (code 5) -> wait once and stop this category rather than crashing the whole fetch
+          if (code === 5) {
+            await new Promise((r) => setTimeout(r, 2000));
+            return false;
+          }
+          return false;
+        }
+
+        const list = Array.isArray(json.inventory?.items)
+          ? json.inventory.items
+          : (Array.isArray(json.inventory) ? json.inventory : []);
+        for (const entry of list) {
+          const itemId = parseInt(entry?.id ?? entry?.item_id, 10);
+          if (!Number.isFinite(itemId) || itemId <= 0) continue;
+
+          const qty = Math.max(1, parseInt(entry?.amount ?? entry?.quantity ?? 1, 10) || 1);
+          const isEquipped = Boolean(entry?.equipped);
+          const isFactionOwned = Boolean(entry?.faction_owned);
+
+          const prev = aggregated.get(itemId) || {
+            item_id: itemId,
+            qty: 0,
+            equipped_qty: 0,
+            faction_owned_qty: 0,
+            name: entry?.name ? String(entry.name) : null,
+            category: entry?.type ? String(entry.type) : String(cat)
+          };
+          prev.qty += qty;
+          if (isEquipped) prev.equipped_qty += qty;
+          if (isFactionOwned) prev.faction_owned_qty += qty;
+          if (!prev.name && entry?.name) prev.name = String(entry.name);
+          aggregated.set(itemId, prev);
+        }
+
+        const hasNextLink = Boolean(json._metadata?.links?.next);
+        if (list.length < limit && !hasNextLink) break;
+        offset += limit;
+      }
+
+      return true;
+    };
+
+    // Fetch in small batches of 3 categories to stay responsive and polite to Torn's API rate limit
+    const batchSize = 3;
+    for (let i = 0; i < catList.length; i += batchSize) {
+      const slice = catList.slice(i, i + batchSize);
+      const results = await Promise.all(slice.map((cat) => fetchCategory(cat)));
+      for (const ok of results) {
+        if (ok) categoriesFetched++;
+      }
+      if (i + batchSize < catList.length) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    return {
+      items: Array.from(aggregated.values()),
+      categories_fetched: categoriesFetched,
+      fetched_at: Math.floor(Date.now() / 1000)
+    };
+  }
 }
 
 module.exports = TornApiService;

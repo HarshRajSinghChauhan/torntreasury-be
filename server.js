@@ -6,6 +6,7 @@ const env = require('./src/config/env');
 const errorHandler = require('./src/middlewares/errorHandler');
 const apiRoutes = require('./src/routes');
 const syncService = require('./src/services/sync.service');
+const itemMarketService = require('./src/services/itemMarket.service');
 
 const app = express();
 
@@ -51,6 +52,11 @@ if (process.env.NODE_ENV !== 'test') {
     console.log(`🚀 TornTreasury Backend running on port ${PORT}`);
     console.log(`🔒 Authentication: Multi-user JWT Bearer Auth enforced`);
     console.log(`📡 Healthcheck: http://localhost:${PORT}/health`);
+
+    // Hydrate global daily MV overlay from PostgreSQL so getItemInfo() uses fresh prices immediately
+    itemMarketService.ensureCatalogLoaded().catch((err) => {
+      console.error('⚠️ Initial catalog hydration error:', err.message);
+    });
 
     // Automatic background sync scheduler (runs every 15 minutes by default)
     if (env.AUTO_SYNC_MINUTES > 0) {
