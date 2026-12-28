@@ -94,8 +94,9 @@ class SyncService {
       stats.logs_processed++;
       const entryLogCode = parseInt(entry.log, 10) || 0;
       const isDrugLog = entry.category === 'Drugs' || (entryLogCode >= 2200 && entryLogCode <= 2299);
-      const hasFactionOnLog = entry.data?.faction === undefined || Number(entry.data.faction) !== 0;
 
+      // Torn's data.faction on drug logs only indicates armory withdrawal vs personal inventory;
+      // faction Toleration perk applies to all drug uses while in the faction.
       archivedLogsToInsert.push({
         log_id: String(logId),
         timestamp: entry.timestamp,
@@ -103,7 +104,7 @@ class SyncService {
         category: entry.category || 'General',
         title: entry.title || '',
         data_payload: entry.data || {},
-        applied_mitigation_pct: isDrugLog ? (hasFactionOnLog ? factionTolerationPct : 0) : null
+        applied_mitigation_pct: isDrugLog ? factionTolerationPct : null
       });
 
       const logCode = parseInt(entry.log, 10);
