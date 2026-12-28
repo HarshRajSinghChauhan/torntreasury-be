@@ -12,6 +12,7 @@ const addictionRepo = require('../repositories/addiction.repository');
 const transfersRepo = require('../repositories/transfers.repository');
 const propertiesRepo = require('../repositories/properties.repository');
 const budgetRepo = require('../repositories/budget.repository');
+const itemMarketService = require('./itemMarket.service');
 const { resolvePropertyName } = require('../config/tornPropertiesCatalog');
 const { parseVaultLogEntry } = require('../utils/vaultLogParser');
 
@@ -494,6 +495,10 @@ class SyncService {
     }
 
     await usersRepo.updateLastSyncedAt(userId, now);
+    // Once-daily MV check (0 Torn API calls & 0 DB ops when already fresh for today's TCT date)
+    itemMarketService.refreshDailyMvIfNeeded([{ id: userId, apiKey }]).catch((mvErr) => {
+      console.warn(`⚠️ [Daily MV Sync] Non-fatal error during syncUser:`, mvErr.message);
+    });
     console.log(`✅ Synchronization completed for user ${userId}:`, stats);
 
     return {
@@ -511,6 +516,13 @@ class SyncService {
   static async syncAll() {
     const users = await usersRepo.getAllUsersWithTornKeys();
     console.log(`🔄 [Batch Sync] Syncing ${users.length} active user(s)...`);
+
+    // Refresh global item MV catalog strictly once per day (0 Torn API calls & 0 DB ops when fresh)
+    try {
+      await itemMarketService.refreshDailyMvIfNeeded(users);
+    } catch (mvErr) {
+      console.error('❌ [Daily MV Sync] Non-fatal error:', mvErr.message);
+    }
 
     const results = [];
     for (const u of users) {

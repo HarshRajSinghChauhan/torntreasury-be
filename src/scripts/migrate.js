@@ -281,6 +281,56 @@ CREATE TABLE IF NOT EXISTS user_budget_items (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_user_budget_items_user ON user_budget_items(user_id);
+
+-- 17. Global Shared Torn Item Catalog (updated once daily)
+CREATE TABLE IF NOT EXISTS torn_item_catalog (
+    item_id INT PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    category VARCHAR(80) NOT NULL DEFAULT 'Other',
+    buy_price BIGINT NOT NULL DEFAULT 0,
+    sell_price BIGINT NOT NULL DEFAULT 0,
+    market_value BIGINT NOT NULL DEFAULT 0,
+    is_tradeable BOOLEAN NOT NULL DEFAULT TRUE,
+    zero_mv_since DATE,
+    mv_date DATE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 18. Global Daily MV Price History (stores market_value > 0 only, batched 1 UNNEST/day)
+CREATE TABLE IF NOT EXISTS torn_item_price_history (
+    item_id INT NOT NULL,
+    price_date DATE NOT NULL,
+    market_value BIGINT NOT NULL,
+    PRIMARY KEY (item_id, price_date)
+);
+
+-- 19. Per-User Cached Live Inventory Snapshot (/v2/user/inventory)
+CREATE TABLE IF NOT EXISTS user_inventory_snapshots (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    items_payload JSONB NOT NULL DEFAULT '[]'::jsonb,
+    categories_fetched INT NOT NULL DEFAULT 0,
+    total_unique INT NOT NULL DEFAULT 0,
+    fetched_at BIGINT NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 20. Per-User Manual Inventory Locks (supports partial quantities)
+CREATE TABLE IF NOT EXISTS user_inventory_locks (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id INT NOT NULL,
+    locked_qty INT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, item_id)
+);
+
+-- 21. Per-User Sell Calculator Preferences (default trade %, market fee %, category overrides)
+CREATE TABLE IF NOT EXISTS user_inventory_settings (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    default_trade_pct NUMERIC(6, 2) NOT NULL DEFAULT 98,
+    market_fee_pct NUMERIC(5, 2) NOT NULL DEFAULT 5,
+    category_trade_pcts JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 const DATA_TABLES = [

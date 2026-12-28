@@ -204,6 +204,7 @@ test('SyncService.syncUser records 6795 vault logs and prefers non-negative v2_f
   const transfersRepo = require('../src/repositories/transfers.repository');
   const propertiesRepo = require('../src/repositories/properties.repository');
   const budgetRepo = require('../src/repositories/budget.repository');
+  const itemMarketService = require('../src/services/itemMarket.service');
 
   const backups = [];
   const stub = (obj, key, fn) => {
@@ -238,6 +239,7 @@ test('SyncService.syncUser records 6795 vault logs and prefers non-negative v2_f
     stub(propertiesRepo, 'upsertUserPropertiesState', async () => {});
     stub(budgetRepo, 'isBankRatesStale', async () => false);
     stub(budgetRepo, 'upsertBankRateMeta', async () => {});
+    stub(itemMarketService, 'refreshDailyMvIfNeeded', async () => ({ status: 'fresh', fetched: false }));
 
     // 1. Live v2_faction_money present + 6795 log in payload
     stub(TornApiService, 'fetchUserData', async () => ({
