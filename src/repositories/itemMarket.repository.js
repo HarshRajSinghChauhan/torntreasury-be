@@ -218,21 +218,66 @@ async function upsertGlobalCatalogAndHistory(items, mvDate) {
 /**
  * Fetches historical daily MV points for a specific item ID (defaults to last 90 days).
  */
-async function getItemPriceHistory(itemId, days = 90) {
+async function getItemPriceHistory(itemId, days = 90, refDate = null) {
   await ensureItemMarketTables();
   const safeDays = Math.min(730, Math.max(1, parseInt(days, 10) || 90));
+  const params = [parseInt(itemId, 10), safeDays];
+  let whereClause = `price_date >= CURRENT_DATE - ($2::int - 1)`;
+  if (refDate) {
+    params.push(refDate);
+    whereClause = `price_date >= ($3::date - ($2::int - 1)) AND price_date <= $3::date`;
+  }
   const res = await db.query(
     `SELECT TO_CHAR(price_date, 'YYYY-MM-DD') AS price_date, market_value
      FROM torn_item_price_history
      WHERE item_id = $1
-       AND price_date >= CURRENT_DATE - ($2::int - 1)
+       AND ${whereClause}
      ORDER BY price_date ASC`,
-    [parseInt(itemId, 10), safeDays]
+    params
   );
   return res.rows.map((r) => ({
     price_date: toDateOnlyString(r.price_date),
     market_value: Number(r.market_value) || 0
   }));
+}
+
+/**
+ * Fetches 7d and 30d baseline MVs for a batch of item IDs in 1 single SQL query.
+ * Uses the nearest available point <= (refDate - 7) and <= (refDate - 29) within a 35-day scan.
+ */
+async function getBatchMvChanges(itemIds, refDate) {
+  if (!Array.isArray(itemIds) || itemIds.length === 0 || !refDate) {
+    return new Map();
+  }
+  await ensureItemMarketTables();
+  const uniqueIds = Array.from(new Set(itemIds.map((id) => parseInt(id, 10)).filter((n) => Number.isFinite(n) && n > 0)));
+  if (uniqueIds.length === 0) return new Map();
+
+  const res = await db.query(
+    `SELECT
+       item_id,
+       (ARRAY_AGG(market_value ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 7)))[1] AS mv_7d,
+       (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 7)))[1] AS date_7d,
+       (ARRAY_AGG(market_value ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 29)))[1] AS mv_30d,
+       (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 29)))[1] AS date_30d
+     FROM torn_item_price_history
+     WHERE item_id = ANY($1::int[])
+       AND price_date >= ($2::date - 35)
+       AND price_date <= $2::date
+     GROUP BY item_id`,
+    [uniqueIds, refDate]
+  );
+
+  const map = new Map();
+  for (const row of res.rows) {
+    map.set(parseInt(row.item_id, 10), {
+      mv_7d: row.mv_7d !== null && row.mv_7d !== undefined ? Number(row.mv_7d) : null,
+      date_7d: row.date_7d || null,
+      mv_30d: row.mv_30d !== null && row.mv_30d !== undefined ? Number(row.mv_30d) : null,
+      date_30d: row.date_30d || null
+    });
+  }
+  return map;
 }
 
 async function getUserInventorySnapshot(userId) {
@@ -405,6 +450,7 @@ module.exports = {
   getAllCatalogRows,
   upsertGlobalCatalogAndHistory,
   getItemPriceHistory,
+  getBatchMvChanges,
   getUserInventorySnapshot,
   upsertUserInventorySnapshot,
   getUserInventoryLocks,
