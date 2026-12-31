@@ -212,6 +212,15 @@ class ItemMarketService {
     ]);
 
     const rawItems = Array.isArray(snapshot?.items_payload) ? snapshot.items_payload : [];
+    const heldIds = rawItems
+      .filter((r) => (parseInt(r.qty, 10) || 0) > 0)
+      .map((r) => parseInt(r.item_id, 10))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    const refMvDate = mvMeta.latest_mv_date || getTargetMvDate();
+    const mvChangesMap = (heldIds.length > 0 && itemMarketRepo.getBatchMvChanges)
+      ? await itemMarketRepo.getBatchMvChanges(heldIds, refMvDate).catch(() => new Map())
+      : new Map();
+
     const items = [];
     const categoryStats = new Map();
 
@@ -284,6 +293,16 @@ class ItemMarketService {
       catEntry.locked_value += itemLockedValue;
       categoryStats.set(category, catEntry);
 
+      const mvHist = mvChangesMap.get(itemId);
+      const mv7dAgo = mvHist?.mv_7d > 0 ? mvHist.mv_7d : null;
+      const mv30dAgo = mvHist?.mv_30d > 0 ? mvHist.mv_30d : null;
+      const mvChange7dPct = (unitMv > 0 && mv7dAgo !== null)
+        ? Math.round(((unitMv - mv7dAgo) / mv7dAgo) * 1000) / 10
+        : null;
+      const mvChange30dPct = (unitMv > 0 && mv30dAgo !== null)
+        ? Math.round(((unitMv - mv30dAgo) / mv30dAgo) * 1000) / 10
+        : null;
+
       items.push({
         item_id: itemId,
         name,
@@ -294,6 +313,12 @@ class ItemMarketService {
         is_tradeable: isTradeable,
         zero_mv_since: info.zero_mv_since || null,
         mv_date: info.mv_date || mvMeta.latest_mv_date || null,
+        mv_7d_ago: mv7dAgo,
+        mv_7d_date: mvHist?.date_7d || null,
+        mv_change_7d_pct: mvChange7dPct,
+        mv_30d_ago: mv30dAgo,
+        mv_30d_date: mvHist?.date_30d || null,
+        mv_change_30d_pct: mvChange30dPct,
         held_qty: heldQty,
         equipped_qty: Math.max(0, parseInt(raw.equipped_qty, 10) || 0),
         faction_owned_qty: factionOwnedQty,
@@ -364,16 +389,69 @@ class ItemMarketService {
   }
 
   static async getItemPriceHistory(itemId, days = 90) {
+    await this.ensureCatalogLoaded();
     const pid = parseInt(itemId, 10);
     if (!Number.isFinite(pid) || pid <= 0) {
       const err = new Error('Invalid item ID');
       err.statusCode = 400;
       throw err;
     }
-    const history = await itemMarketRepo.getItemPriceHistory(pid, days);
+    const safeDays = Math.min(730, Math.max(1, parseInt(days, 10) || 90));
+    const info = getItemInfo(pid);
+    const refDate = info.mv_date || getTargetMvDate();
+    const history = await itemMarketRepo.getItemPriceHistory(pid, safeDays, refDate);
+
+    let stats = null;
+    if (history.length > 0) {
+      let high = -Infinity;
+      let low = Infinity;
+      let highDate = history[0].price_date;
+      let lowDate = history[0].price_date;
+      let sum = 0;
+
+      for (const pt of history) {
+        const v = pt.market_value;
+        if (v > high) {
+          high = v;
+          highDate = pt.price_date;
+        }
+        if (v < low) {
+          low = v;
+          lowDate = pt.price_date;
+        }
+        sum += v;
+      }
+
+      const first = history[0].market_value;
+      const latest = history[history.length - 1].market_value;
+      const changeAbs = latest - first;
+      const changePct = first > 0 ? Math.round(((latest - first) / first) * 1000) / 10 : null;
+
+      stats = {
+        points: history.length,
+        first,
+        first_date: history[0].price_date,
+        latest,
+        latest_date: history[history.length - 1].price_date,
+        high,
+        high_date: highDate,
+        low,
+        low_date: lowDate,
+        avg: Math.round(sum / history.length),
+        change_abs: changeAbs,
+        change_pct: changePct
+      };
+    }
+
     return {
       item_id: pid,
-      days: Math.min(730, Math.max(1, parseInt(days, 10) || 90)),
+      name: info.name,
+      category: info.type,
+      current_mv: Math.max(0, roundMoney(info.market_value)),
+      is_tradeable: info.is_tradeable !== false,
+      zero_mv_since: info.zero_mv_since || null,
+      days: safeDays,
+      stats,
       history
     };
   }

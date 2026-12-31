@@ -110,6 +110,7 @@ test('getInventoryOverview computes Total = Liquidatable + Locked with auto-lock
       latest_mv_date: '2026-12-28',
       updated_at: null
     }));
+    stub(itemMarketRepo, 'getBatchMvChanges', async () => new Map());
 
     await ItemMarketService.ensureCatalogLoaded(true);
     const ov = await ItemMarketService.getInventoryOverview('user-1');
@@ -322,6 +323,52 @@ test('updateItemLock blocks manual lock mutations on untradeable items', async (
       () => ItemMarketService.updateItemLock('user-1', 794, 1),
       /Untradeable/i
     );
+  } finally {
+    for (const [obj, key, orig] of backups.reverse()) obj[key] = orig;
+  }
+});
+
+test('getInventoryOverview attaches 7d/30d MV changes and getItemPriceHistory computes stats', async () => {
+  const backups = [];
+  const stub = (obj, key, fn) => {
+    backups.push([obj, key, obj[key]]);
+    obj[key] = fn;
+  };
+  try {
+    stub(itemMarketRepo, 'getAllCatalogRows', async () => [
+      { item_id: 206, name: 'Xanax', category: 'Drug', market_value: 880000, buy_price: 0, sell_price: 825000, is_tradeable: true, zero_mv_since: null, mv_date: '2026-12-30' }
+    ]);
+    stub(itemMarketRepo, 'getUserInventorySnapshot', async () => ({
+      items_payload: [{ item_id: 206, qty: 10, equipped_qty: 0 }],
+      categories_fetched: 25,
+      fetched_at: 1798620000
+    }));
+    stub(itemMarketRepo, 'getUserInventoryLocks', async () => ({}));
+    stub(itemMarketRepo, 'getUserInventorySettings', async () => ({ default_trade_pct: 98, market_fee_pct: 5, category_trade_pcts: {} }));
+    stub(itemMarketRepo, 'getLatestMvMeta', async () => ({ total_items: 1, non_zero_items: 1, untradeable_items: 0, latest_mv_date: '2026-12-30', updated_at: null }));
+    stub(itemMarketRepo, 'getBatchMvChanges', async () => new Map([
+      [206, { mv_7d: 800000, date_7d: '2026-12-23', mv_30d: 880000, date_30d: '2026-12-01' }]
+    ]));
+    stub(itemMarketRepo, 'getItemPriceHistory', async () => [
+      { price_date: '2026-12-28', market_value: 800000 },
+      { price_date: '2026-12-29', market_value: 860000 },
+      { price_date: '2026-12-30', market_value: 880000 }
+    ]);
+
+    await ItemMarketService.ensureCatalogLoaded(true);
+    const ov = await ItemMarketService.getInventoryOverview('user-1');
+    const xan = ov.items[0];
+    assert.equal(xan.mv_change_7d_pct, 10);
+    assert.equal(xan.mv_change_30d_pct, 0);
+    assert.equal(xan.mv_7d_date, '2026-12-23');
+
+    const hist = await ItemMarketService.getItemPriceHistory(206, 30);
+    assert.equal(hist.name, 'Xanax');
+    assert.equal(hist.stats.high, 880000);
+    assert.equal(hist.stats.low, 800000);
+    assert.equal(hist.stats.change_abs, 80000);
+    assert.equal(hist.stats.change_pct, 10);
+    assert.equal(hist.stats.points, 3);
   } finally {
     for (const [obj, key, orig] of backups.reverse()) obj[key] = orig;
   }
