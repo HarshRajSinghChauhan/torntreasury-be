@@ -24,17 +24,17 @@ class AnalyticsService {
     const nowSec = Math.floor(Date.now() / 1000);
     const todayStr = toUtcDateStr(nowSec);
 
-    // Build chronological 7-day UTC window ending today
+    // Build chronological 30-day UTC window ending today (last_7_days is sliced from the tail)
     const nowDate = new Date(nowSec * 1000);
     const todayUtcMidnightMs = Date.UTC(
       nowDate.getUTCFullYear(),
       nowDate.getUTCMonth(),
       nowDate.getUTCDate()
     );
-    const sevenDaysStartSec = Math.floor((todayUtcMidnightMs - 6 * 86400 * 1000) / 1000);
+    const thirtyDaysStartSec = Math.floor((todayUtcMidnightMs - 29 * 86400 * 1000) / 1000);
 
     const dailyMap = new Map();
-    for (let i = 6; i >= 0; i--) {
+    for (let i = 29; i >= 0; i--) {
       const dayMs = todayUtcMidnightMs - i * 86400 * 1000;
       const dateStr = new Date(dayMs).toISOString().slice(0, 10);
       const { label, weekday } = formatDayLabel(dateStr);
@@ -66,7 +66,7 @@ class AnalyticsService {
       if (row.item_name) avgCostByName.set(row.item_name, avg);
     }
 
-    // Fetch all market/bazaar sell logs and completed trade logs in the 7-day UTC window
+    // Fetch all market/bazaar sell logs and completed trade logs in the 30-day UTC window
     const logsRes = await db.query(
       `SELECT log_id, timestamp, log_code, category, title, data_payload
        FROM archived_logs
@@ -79,7 +79,7 @@ class AnalyticsService {
            OR LOWER(category) = 'trades'
          )
        ORDER BY timestamp ASC`,
-      [userId, sevenDaysStartSec - 60]
+      [userId, thirtyDaysStartSec - 60]
     );
 
     const todayItemsMap = new Map();
@@ -122,7 +122,7 @@ class AnalyticsService {
       if (!titleLower.includes('market sell') && !titleLower.includes('bazaar sell')) continue;
 
       const ts = parseInt(row.timestamp, 10);
-      if (!ts || isNaN(ts) || ts < sevenDaysStartSec) continue;
+      if (!ts || isNaN(ts) || ts < thirtyDaysStartSec) continue;
       const dayStr = toUtcDateStr(ts);
       const dayBucket = dailyMap.get(dayStr);
       if (!dayBucket) continue;
@@ -157,7 +157,7 @@ class AnalyticsService {
     }
 
     for (const tradeEvent of extractTradeEvents(logsRes.rows, avgCostById)) {
-      if (tradeEvent.type !== 'sale' || tradeEvent.timestamp < sevenDaysStartSec) continue;
+      if (tradeEvent.type !== 'sale' || tradeEvent.timestamp < thirtyDaysStartSec) continue;
       const dayStr = toUtcDateStr(tradeEvent.timestamp);
       const dayBucket = dailyMap.get(dayStr);
       if (!dayBucket) continue;
@@ -208,35 +208,47 @@ class AnalyticsService {
     todaySummary.total_fees = round2(todaySummary.total_fees);
     todaySummary.total_profit = round2(todaySummary.total_profit);
 
-    const last7Days = Array.from(dailyMap.values()).map((d) => ({
+    const last30Days = Array.from(dailyMap.values()).map((d) => ({
       ...d,
       revenue: round2(d.revenue),
       cogs: round2(d.cogs),
       fees: round2(d.fees),
       earnings: round2(d.earnings)
     }));
+    const last7Days = last30Days.slice(-7);
 
-    const last7Summary = last7Days.reduce(
-      (acc, d) => {
-        acc.total_earnings += d.earnings;
-        acc.total_revenue += d.revenue;
-        acc.total_qty_sold += d.qty_sold;
-        acc.total_transactions += d.transactions;
-        if (!acc.best_day || d.earnings > acc.best_day.earnings) {
-          acc.best_day = { date: d.date, label: d.label, earnings: d.earnings };
+    const summarizeSeries = (series) => {
+      const summary = series.reduce(
+        (acc, d) => {
+          acc.total_earnings += d.earnings;
+          acc.total_revenue += d.revenue;
+          acc.total_qty_sold += d.qty_sold;
+          acc.total_transactions += d.transactions;
+          if (!acc.best_day || d.earnings > acc.best_day.earnings) {
+            acc.best_day = { date: d.date, label: d.label, earnings: d.earnings };
+          }
+          return acc;
+        },
+        {
+          total_earnings: 0,
+          total_revenue: 0,
+          total_qty_sold: 0,
+          total_transactions: 0,
+          avg_daily_earnings: 0,
+          avg_daily_revenue: 0,
+          best_day: null
         }
-        return acc;
-      },
-      {
-        total_earnings: 0,
-        total_revenue: 0,
-        total_qty_sold: 0,
-        total_transactions: 0,
-        best_day: null
-      }
-    );
-    last7Summary.total_earnings = round2(last7Summary.total_earnings);
-    last7Summary.total_revenue = round2(last7Summary.total_revenue);
+      );
+      summary.total_earnings = round2(summary.total_earnings);
+      summary.total_revenue = round2(summary.total_revenue);
+      const divisor = Math.max(1, series.length);
+      summary.avg_daily_earnings = round2(summary.total_earnings / divisor);
+      summary.avg_daily_revenue = round2(summary.total_revenue / divisor);
+      return summary;
+    };
+
+    const last7Summary = summarizeSeries(last7Days);
+    const last30Summary = summarizeSeries(last30Days);
 
     return {
       today_sales: {
@@ -247,6 +259,10 @@ class AnalyticsService {
       last_7_days: {
         summary: last7Summary,
         days: last7Days
+      },
+      last_30_days: {
+        summary: last30Summary,
+        days: last30Days
       }
     };
   }
