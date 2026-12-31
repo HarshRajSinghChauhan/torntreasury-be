@@ -1,6 +1,16 @@
 const tornApiService = require('./tornApi.service');
 const itemMarketRepo = require('../repositories/itemMarket.repository');
 const usersRepo = require('../repositories/users.repository');
+const bankService = require('./bank.service');
+const bankRepo = require('../repositories/bank.repository');
+const budgetRepo = require('../repositories/budget.repository');
+const wealthRepo = require('../repositories/wealth.repository');
+const { resolveBankRateTable } = require('./budget.service');
+const {
+  DEFAULT_SELL_ADVISOR_PREFS,
+  sanitizeSellAdvisorPrefs,
+  evaluateSellVsHold
+} = require('../utils/sellAdvisor');
 const {
   getItemInfo,
   hydrateItemCatalogOverlay,
@@ -204,12 +214,67 @@ class ItemMarketService {
   static async getInventoryOverview(userId) {
     await this.ensureCatalogLoaded();
 
-    const [snapshot, locksMap, settings, mvMeta] = await Promise.all([
+    const [snapshot, locksMap, settings, mvMeta, activeBank, budgetSettings, bankHistory, latestWealth] = await Promise.all([
       itemMarketRepo.getUserInventorySnapshot(userId),
       itemMarketRepo.getUserInventoryLocks(userId),
       itemMarketRepo.getUserInventorySettings(userId),
-      itemMarketRepo.getLatestMvMeta()
+      itemMarketRepo.getLatestMvMeta(),
+      bankService.getActiveInvestment(userId).catch(() => null),
+      budgetRepo.getSettings(userId).catch(() => null),
+      bankRepo.getInvestmentHistory(userId, 5).catch(() => []),
+      wealthRepo.getLatestSnapshot(userId).catch(() => null)
     ]);
+
+    const rateTable = resolveBankRateTable({
+      settings: budgetSettings,
+      activeBank,
+      bankHistory
+    });
+
+    const termsWithWeekly = {};
+    for (const [k, t] of Object.entries(rateTable.terms || {})) {
+      const weeklyRatePct = (Number(t.effective_apr_pct) || 0) * (7 / 365);
+      termsWithWeekly[k] = {
+        ...t,
+        weekly_rate_pct: Math.round(weeklyRatePct * 10000) / 10000
+      };
+    }
+
+    const maturityTs = activeBank ? (parseInt(activeBank.maturity_timestamp, 10) || null) : null;
+    const remainingSec = activeBank ? Math.max(0, Number(activeBank.remaining_seconds) || 0) : 0;
+    const daysUntilMaturity = remainingSec / 86400;
+    const weeksUntilMaturity = remainingSec / 604800;
+    const snapshotCityBank = Math.max(0, Number(latestWealth?.city_bank) || 0);
+    const currentBankBalance = activeBank
+      ? Math.max(0, Number(activeBank.total_at_maturity) || Number(activeBank.principal) || 0)
+      : snapshotCityBank;
+    const bankCap = Math.max(2000000000, Number(rateTable.bank_cap) || 2000000000);
+    const bankHeadroom = Math.max(0, roundMoney(bankCap - currentBankBalance));
+
+    const bankContext = {
+      has_active_investment: Boolean(activeBank),
+      principal: activeBank ? roundMoney(activeBank.principal) : 0,
+      current_balance: roundMoney(currentBankBalance),
+      total_at_maturity: activeBank ? roundMoney(activeBank.total_at_maturity) : 0,
+      active_term_days: activeBank ? (parseInt(activeBank.duration_days, 10) || 7) : null,
+      active_term_key: rateTable.active_term_key || '1w',
+      active_interest_rate_pct: activeBank ? Number(activeBank.interest_rate) || 0 : null,
+      maturity_timestamp: maturityTs,
+      remaining_seconds: remainingSec,
+      days_until_maturity: Math.round(daysUntilMaturity * 100) / 100,
+      weeks_until_maturity: Math.round(weeksUntilMaturity * 10000) / 10000,
+      bank_cap: roundMoney(bankCap),
+      bank_headroom: bankHeadroom,
+      is_at_bank_cap: currentBankBalance >= bankCap,
+      bank_merits: rateTable.bank_merits,
+      has_tci_stock: rateTable.has_tci_stock,
+      preferred_term: budgetSettings?.bank_term_preference || 'auto',
+      rate_source: rateTable.primary_source,
+      rates_updated_at: rateTable.rates_updated_at,
+      terms: termsWithWeekly
+    };
+
+    const sellAdvisorPrefs = sanitizeSellAdvisorPrefs(settings?.sell_advisor_prefs, DEFAULT_SELL_ADVISOR_PREFS);
 
     const rawItems = Array.isArray(snapshot?.items_payload) ? snapshot.items_payload : [];
     const heldIds = rawItems
@@ -303,7 +368,7 @@ class ItemMarketService {
         ? Math.round(((unitMv - mv30dAgo) / mv30dAgo) * 1000) / 10
         : null;
 
-      items.push({
+      const baseItem = {
         item_id: itemId,
         name,
         category,
@@ -319,6 +384,12 @@ class ItemMarketService {
         mv_30d_ago: mv30dAgo,
         mv_30d_date: mvHist?.date_30d || null,
         mv_change_30d_pct: mvChange30dPct,
+        mv_30d_median: mvHist?.mv_30d_median > 0 ? Math.round(mvHist.mv_30d_median) : null,
+        mv_30d_high: mvHist?.mv_30d_high > 0 ? Math.round(mvHist.mv_30d_high) : null,
+        mv_30d_high_date: mvHist?.date_30d_high || null,
+        mv_30d_low: mvHist?.mv_30d_low > 0 ? Math.round(mvHist.mv_30d_low) : null,
+        mv_pre_dip_median: mvHist?.mv_pre_dip_median > 0 ? Math.round(mvHist.mv_pre_dip_median) : null,
+        mv_history_days: Number(mvHist?.mv_history_days) || 0,
         held_qty: heldQty,
         equipped_qty: Math.max(0, parseInt(raw.equipped_qty, 10) || 0),
         faction_owned_qty: factionOwnedQty,
@@ -329,6 +400,20 @@ class ItemMarketService {
         total_value: itemTotalValue,
         locked_value: itemLockedValue,
         liquidatable_value: itemLiquidatableValue
+      };
+
+      const sellAdvice = evaluateSellVsHold({
+        item: baseItem,
+        bankContext,
+        prefs: sellAdvisorPrefs,
+        defaultTradePct: settings?.default_trade_pct ?? 98,
+        marketFeePct: settings?.market_fee_pct ?? 5,
+        categoryTradePcts: settings?.category_trade_pcts || {}
+      });
+
+      items.push({
+        ...baseItem,
+        sell_advice: sellAdvice
       });
     }
 
@@ -353,19 +438,24 @@ class ItemMarketService {
       },
       mv_meta: {
         mv_date: mvMeta.latest_mv_date,
+        earliest_history_date: mvMeta.earliest_history_date || null,
         updated_at: mvMeta.updated_at,
         total_catalog_items: mvMeta.total_items,
         non_zero_mv_items: mvMeta.non_zero_items,
         untradeable_catalog_items: mvMeta.untradeable_items,
         target_mv_date: getTargetMvDate()
       },
+      bank_context: bankContext,
       inventory_meta: {
         has_snapshot: Boolean(snapshot),
         fetched_at: snapshot ? Number(snapshot.fetched_at) || null : null,
         categories_fetched: snapshot ? Number(snapshot.categories_fetched) || 0 : 0,
         total_unique: items.length
       },
-      settings,
+      settings: {
+        ...settings,
+        sell_advisor_prefs: sellAdvisorPrefs
+      },
       categories,
       items
     };

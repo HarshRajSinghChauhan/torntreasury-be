@@ -1881,4 +1881,6 @@ class BudgetService {
   }
 }
 
+BudgetService.resolveBankRateTable = resolveBankRateTable;
+
 module.exports = BudgetService;

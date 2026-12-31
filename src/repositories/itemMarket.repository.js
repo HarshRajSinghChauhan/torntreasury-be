@@ -1,4 +1,8 @@
 const db = require('../config/db');
+const {
+  DEFAULT_SELL_ADVISOR_PREFS,
+  sanitizeSellAdvisorPrefs
+} = require('../utils/sellAdvisor');
 
 let ensureTablesPromise = null;
 
@@ -47,8 +51,12 @@ async function ensureItemMarketTables() {
         default_trade_pct NUMERIC(6, 2) NOT NULL DEFAULT 98,
         market_fee_pct NUMERIC(5, 2) NOT NULL DEFAULT 5,
         category_trade_pcts JSONB NOT NULL DEFAULT '{}'::jsonb,
+        sell_advisor_prefs JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+
+      ALTER TABLE user_inventory_settings
+        ADD COLUMN IF NOT EXISTS sell_advisor_prefs JSONB NOT NULL DEFAULT '{}'::jsonb;
     `).catch((err) => {
       ensureTablesPromise = null;
       throw err;
@@ -81,6 +89,7 @@ async function getLatestMvMeta() {
        COUNT(*) FILTER (WHERE market_value > 0)::int AS non_zero_items,
        COUNT(*) FILTER (WHERE is_tradeable = FALSE)::int AS untradeable_items,
        TO_CHAR(MAX(mv_date), 'YYYY-MM-DD') AS latest_mv_date,
+       TO_CHAR((SELECT MIN(price_date) FROM torn_item_price_history), 'YYYY-MM-DD') AS earliest_history_date,
        MAX(updated_at) AS updated_at
      FROM torn_item_catalog`
   );
@@ -90,6 +99,7 @@ async function getLatestMvMeta() {
     non_zero_items: row.non_zero_items || 0,
     untradeable_items: row.untradeable_items || 0,
     latest_mv_date: toDateOnlyString(row.latest_mv_date),
+    earliest_history_date: toDateOnlyString(row.earliest_history_date),
     updated_at: row.updated_at || null
   };
 }
@@ -259,7 +269,13 @@ async function getBatchMvChanges(itemIds, refDate) {
        (ARRAY_AGG(market_value ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 7)))[1] AS mv_7d,
        (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 7)))[1] AS date_7d,
        (ARRAY_AGG(market_value ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 29)))[1] AS mv_30d,
-       (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 29)))[1] AS date_30d
+       (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY price_date DESC) FILTER (WHERE price_date <= ($2::date - 29)))[1] AS date_30d,
+       ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY market_value) FILTER (WHERE price_date >= ($2::date - 29))) AS mv_30d_median,
+       MAX(market_value) FILTER (WHERE price_date >= ($2::date - 29)) AS mv_30d_high,
+       (ARRAY_AGG(TO_CHAR(price_date, 'YYYY-MM-DD') ORDER BY market_value DESC, price_date DESC) FILTER (WHERE price_date >= ($2::date - 29)))[1] AS date_30d_high,
+       MIN(market_value) FILTER (WHERE price_date >= ($2::date - 29)) AS mv_30d_low,
+       ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY market_value) FILTER (WHERE price_date >= ($2::date - 30) AND price_date <= ($2::date - 15))) AS mv_pre_dip_median,
+       COUNT(*) FILTER (WHERE price_date >= ($2::date - 29))::int AS mv_history_days
      FROM torn_item_price_history
      WHERE item_id = ANY($1::int[])
        AND price_date >= ($2::date - 35)
@@ -274,7 +290,13 @@ async function getBatchMvChanges(itemIds, refDate) {
       mv_7d: row.mv_7d !== null && row.mv_7d !== undefined ? Number(row.mv_7d) : null,
       date_7d: row.date_7d || null,
       mv_30d: row.mv_30d !== null && row.mv_30d !== undefined ? Number(row.mv_30d) : null,
-      date_30d: row.date_30d || null
+      date_30d: row.date_30d || null,
+      mv_30d_median: row.mv_30d_median !== null && row.mv_30d_median !== undefined ? Number(row.mv_30d_median) : null,
+      mv_30d_high: row.mv_30d_high !== null && row.mv_30d_high !== undefined ? Number(row.mv_30d_high) : null,
+      date_30d_high: row.date_30d_high || null,
+      mv_30d_low: row.mv_30d_low !== null && row.mv_30d_low !== undefined ? Number(row.mv_30d_low) : null,
+      mv_pre_dip_median: row.mv_pre_dip_median !== null && row.mv_pre_dip_median !== undefined ? Number(row.mv_pre_dip_median) : null,
+      mv_history_days: Number(row.mv_history_days) || 0
     });
   }
   return map;
@@ -368,7 +390,7 @@ async function setUserInventoryLock(userId, itemId, lockedQty) {
 async function getUserInventorySettings(userId) {
   await ensureItemMarketTables();
   const res = await db.query(
-    `SELECT default_trade_pct, market_fee_pct, category_trade_pcts, updated_at
+    `SELECT default_trade_pct, market_fee_pct, category_trade_pcts, sell_advisor_prefs, updated_at
      FROM user_inventory_settings
      WHERE user_id = $1
      LIMIT 1`,
@@ -379,7 +401,8 @@ async function getUserInventorySettings(userId) {
     return {
       default_trade_pct: 98,
       market_fee_pct: 5,
-      category_trade_pcts: {}
+      category_trade_pcts: {},
+      sell_advisor_prefs: { ...DEFAULT_SELL_ADVISOR_PREFS, item_overrides: {} }
     };
   }
   return {
@@ -387,7 +410,8 @@ async function getUserInventorySettings(userId) {
     market_fee_pct: Number(row.market_fee_pct) === 15 ? 15 : 5,
     category_trade_pcts: (row.category_trade_pcts && typeof row.category_trade_pcts === 'object')
       ? row.category_trade_pcts
-      : {}
+      : {},
+    sell_advisor_prefs: sanitizeSellAdvisorPrefs(row.sell_advisor_prefs, DEFAULT_SELL_ADVISOR_PREFS)
   };
 }
 
@@ -424,23 +448,35 @@ async function upsertUserInventorySettings(userId, patch = {}) {
     categoryTradePcts = cleaned;
   }
 
+  const sellAdvisorPrefs = patch.sell_advisor_prefs !== undefined
+    ? sanitizeSellAdvisorPrefs(patch.sell_advisor_prefs, existing.sell_advisor_prefs)
+    : existing.sell_advisor_prefs;
+
   await db.query(
     `INSERT INTO user_inventory_settings (
-       user_id, default_trade_pct, market_fee_pct, category_trade_pcts, updated_at
+       user_id, default_trade_pct, market_fee_pct, category_trade_pcts, sell_advisor_prefs, updated_at
      )
-     VALUES ($1, $2, $3, $4::jsonb, CURRENT_TIMESTAMP)
+     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, CURRENT_TIMESTAMP)
      ON CONFLICT (user_id) DO UPDATE SET
        default_trade_pct = EXCLUDED.default_trade_pct,
        market_fee_pct = EXCLUDED.market_fee_pct,
        category_trade_pcts = EXCLUDED.category_trade_pcts,
+       sell_advisor_prefs = EXCLUDED.sell_advisor_prefs,
        updated_at = CURRENT_TIMESTAMP`,
-    [userId, defaultTradePct, marketFeePct, JSON.stringify(categoryTradePcts)]
+    [
+      userId,
+      defaultTradePct,
+      marketFeePct,
+      JSON.stringify(categoryTradePcts),
+      JSON.stringify(sellAdvisorPrefs)
+    ]
   );
 
   return {
     default_trade_pct: defaultTradePct,
     market_fee_pct: marketFeePct,
-    category_trade_pcts: categoryTradePcts
+    category_trade_pcts: categoryTradePcts,
+    sell_advisor_prefs: sellAdvisorPrefs
   };
 }
 

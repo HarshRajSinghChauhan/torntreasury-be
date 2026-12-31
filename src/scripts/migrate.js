@@ -329,6 +329,7 @@ CREATE TABLE IF NOT EXISTS user_inventory_settings (
     default_trade_pct NUMERIC(6, 2) NOT NULL DEFAULT 98,
     market_fee_pct NUMERIC(5, 2) NOT NULL DEFAULT 5,
     category_trade_pcts JSONB NOT NULL DEFAULT '{}'::jsonb,
+    sell_advisor_prefs JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 `;
@@ -386,6 +387,9 @@ async function runMigration() {
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS weekly_flights_goal INT NOT NULL DEFAULT 0`);
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS flights_goal_country_id INT`);
     await client.query(`ALTER TABLE user_budget_settings ADD COLUMN IF NOT EXISTS planned_travel_stock_cost NUMERIC(16, 2) NOT NULL DEFAULT 0`);
+
+    // Ensure sell_advisor_prefs exists on user_inventory_settings
+    await client.query(`ALTER TABLE user_inventory_settings ADD COLUMN IF NOT EXISTS sell_advisor_prefs JSONB NOT NULL DEFAULT '{}'::jsonb`);
 
     // Ensure owner account exists with UUID and bcrypt hashed password
     let ownerRes = await client.query(`SELECT id, torn_api_key FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`, [OWNER_EMAIL]);
