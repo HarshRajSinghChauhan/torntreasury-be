@@ -236,9 +236,11 @@ CREATE TABLE IF NOT EXISTS user_properties_state (
     active_property_id INT,
     active_property_name VARCHAR(120),
     unpaid_fees NUMERIC(16, 2) NOT NULL DEFAULT 0,
+    loan_balance NUMERIC(16, 2),
     properties_payload JSONB NOT NULL DEFAULT '[]'::jsonb,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE user_properties_state ADD COLUMN IF NOT EXISTS loan_balance NUMERIC(16, 2);
 
 -- 15. User Weekly Budget Settings & Auto-Synced Bank Rate Metadata
 CREATE TABLE IF NOT EXISTS user_budget_settings (

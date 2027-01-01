@@ -44,12 +44,101 @@ function inferDailyRateFromLogs(upkeepLogs) {
   return minInc;
 }
 
+/**
+ * Separates Duke loan principal and unpaid interest/fees from Torn's combined `networth.unpaidfees`.
+ * Torn bundles property upkeep and unpaid Duke loan fees into one integer, so we derive unpaid
+ * loan interest from archived `Loan` logs (`fee_balance`) capped at the live `unpaidfees` total.
+ */
+function deriveLoanState({ userState = null, loanLogs = [], rawLiveUnpaidFees = null } = {}) {
+  const sortedLogs = Array.isArray(loanLogs)
+    ? [...loanLogs].sort((a, b) => {
+        const tsDiff = (parseInt(b.timestamp, 10) || 0) - (parseInt(a.timestamp, 10) || 0);
+        if (tsDiff !== 0) return tsDiff;
+        const codeDiff = (parseInt(b.log_code, 10) || 0) - (parseInt(a.log_code, 10) || 0);
+        if (codeDiff !== 0) return codeDiff;
+        return 0;
+      })
+    : [];
+
+  let logLoanPrincipal = null;
+  let lastLoanEventAt = null;
+  let lastLoanEventTitle = null;
+
+  let logFeeBalance = null;
+  let lastFeeEventAt = null;
+  let lastFeeEventTitle = null;
+  let lastFeeEventAmount = 0;
+
+  for (const row of sortedLogs) {
+    const data = row?.data_payload || {};
+    const ts = parseInt(row?.timestamp, 10) || 0;
+
+    if (
+      logLoanPrincipal === null &&
+      data.loan_balance !== undefined &&
+      data.loan_balance !== null
+    ) {
+      logLoanPrincipal = Math.max(0, parseFloat(data.loan_balance) || 0);
+      lastLoanEventAt = ts || null;
+      lastLoanEventTitle = row?.title || null;
+    }
+
+    if (
+      logFeeBalance === null &&
+      data.fee_balance !== undefined &&
+      data.fee_balance !== null
+    ) {
+      logFeeBalance = Math.max(0, parseFloat(data.fee_balance) || 0);
+      lastFeeEventAt = ts || null;
+      lastFeeEventTitle = row?.title || null;
+      const rawAmt = data.fee_applied ?? data.fee_paid ?? 0;
+      lastFeeEventAmount = Math.max(0, parseFloat(rawAmt) || 0);
+    }
+
+    if (logLoanPrincipal !== null && logFeeBalance !== null) break;
+  }
+
+  const hasLiveLoanBalance = userState?.loan_balance !== undefined && userState?.loan_balance !== null;
+  const principal = hasLiveLoanBalance
+    ? Math.max(0, parseFloat(userState.loan_balance) || 0)
+    : (logLoanPrincipal ?? 0);
+  const source = hasLiveLoanBalance
+    ? 'live'
+    : (logLoanPrincipal !== null || logFeeBalance !== null ? 'logs' : null);
+
+  const rawFeeBalance = logFeeBalance !== null ? logFeeBalance : 0;
+  const unpaidInterest = rawLiveUnpaidFees !== null
+    ? Math.min(rawFeeBalance, Math.max(0, rawLiveUnpaidFees))
+    : rawFeeBalance;
+
+  const propertyUnpaidFees = rawLiveUnpaidFees !== null
+    ? Math.max(0, rawLiveUnpaidFees - unpaidInterest)
+    : null;
+
+  return {
+    loan: {
+      has_active_loan: principal > 0 || unpaidInterest > 0,
+      principal,
+      unpaid_interest: unpaidInterest,
+      total_owed: principal + unpaidInterest,
+      last_loan_event_at: lastLoanEventAt,
+      last_loan_title: lastLoanEventTitle,
+      last_fee_event_at: lastFeeEventAt,
+      last_fee_title: lastFeeEventTitle,
+      last_fee_amount: lastFeeEventAmount,
+      source
+    },
+    propertyUnpaidFees
+  };
+}
+
 class PropertiesService {
   static async getPropertiesOverview(userId, { page = 1, limit = DEFAULT_LIMIT, view = 'overview', filter = 'all', search = '' } = {}) {
-    const [catalogMap, userState, rawLogs] = await Promise.all([
+    const [catalogMap, userState, rawLogs, loanLogs] = await Promise.all([
       propertiesRepo.getPropertyCatalogMap(),
       propertiesRepo.getUserPropertiesState(userId),
-      propertiesRepo.getPropertyLogs(userId)
+      propertiesRepo.getPropertyLogs(userId),
+      propertiesRepo.getLoanLogs(userId)
     ]);
 
     const liveProperties = Array.isArray(userState?.properties_payload)
@@ -209,7 +298,13 @@ class PropertiesService {
 
     const totalUpkeepPaid = upkeepLogs.reduce((sum, l) => sum + l.upkeep_paid, 0);
     const latestUpkeep = upkeepLogs[0] || null;
-    const liveUnpaidFees = userState ? (parseFloat(userState.unpaid_fees) || 0) : null;
+    const rawLiveUnpaidFees = userState ? (parseFloat(userState.unpaid_fees) || 0) : null;
+    const { loan, propertyUnpaidFees } = deriveLoanState({
+      userState,
+      loanLogs,
+      rawLiveUnpaidFees
+    });
+    const liveUnpaidFees = propertyUnpaidFees;
 
     // Estimate days and accrued upkeep since the last payment on the active property
     const nowSec = Math.floor(Date.now() / 1000);
@@ -260,6 +355,8 @@ class PropertiesService {
         payment_count: upkeepLogs.length,
         properties_count: propertyBreakdown.length,
         live_unpaid_fees: liveUnpaidFees,
+        raw_unpaid_fees: rawLiveUnpaidFees,
+        property_unpaid_fees: propertyUnpaidFees,
         is_spouse_rented: isSpouseRented,
         estimated_accrued_days: estimatedAccruedDays,
         estimated_accrued_upkeep: estimatedAccruedUpkeep,
@@ -272,6 +369,7 @@ class PropertiesService {
         days_since_last_payment: daysSinceLastPayment,
         synced_at: userState?.updated_at || null
       },
+      loan,
       active_property: activeProperty,
       properties: liveProperties,
       counts: {
@@ -286,5 +384,7 @@ class PropertiesService {
     };
   }
 }
+
+PropertiesService.deriveLoanState = deriveLoanState;
 
 module.exports = PropertiesService;

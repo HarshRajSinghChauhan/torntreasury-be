@@ -448,11 +448,15 @@ class SyncService {
         ? String(tornData.property)
         : (activeMatch?.property_name || null);
       const unpaidFees = Math.abs(parseFloat(tornData.networth?.unpaidfees || 0)) || 0;
+      const loanBalance = tornData.networth?.loan !== undefined && tornData.networth?.loan !== null
+        ? Math.abs(parseFloat(tornData.networth.loan) || 0)
+        : null;
 
       await propertiesRepo.upsertUserPropertiesState(userId, {
         active_property_id: activePropId,
         active_property_name: activePropName,
         unpaid_fees: unpaidFees,
+        loan_balance: loanBalance,
         properties_payload: normalizedProperties
       });
     } catch (propErr) {

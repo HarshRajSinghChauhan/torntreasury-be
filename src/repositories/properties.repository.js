@@ -19,9 +19,11 @@ async function ensurePropertyTables() {
         active_property_id INT,
         active_property_name VARCHAR(120),
         unpaid_fees NUMERIC(16, 2) NOT NULL DEFAULT 0,
+        loan_balance NUMERIC(16, 2),
         properties_payload JSONB NOT NULL DEFAULT '[]'::jsonb,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+      ALTER TABLE user_properties_state ADD COLUMN IF NOT EXISTS loan_balance NUMERIC(16, 2);
     `).catch((err) => {
       ensureTablesPromise = null;
       throw err;
@@ -88,7 +90,7 @@ async function upsertPropertyCatalog(entries) {
 async function getUserPropertiesState(userId) {
   await ensurePropertyTables();
   const res = await db.query(
-    `SELECT user_id, active_property_id, active_property_name, unpaid_fees, properties_payload, updated_at
+    `SELECT user_id, active_property_id, active_property_name, unpaid_fees, loan_balance, properties_payload, updated_at
      FROM user_properties_state
      WHERE user_id = $1
      LIMIT 1`,
@@ -99,15 +101,19 @@ async function getUserPropertiesState(userId) {
 
 async function upsertUserPropertiesState(userId, state) {
   await ensurePropertyTables();
+  const hasLoanBalance = state.loan_balance !== undefined && state.loan_balance !== null;
+  const loanBalanceValue = hasLoanBalance ? (Math.max(0, parseFloat(state.loan_balance) || 0)) : null;
+
   const res = await db.query(
     `INSERT INTO user_properties_state (
-       user_id, active_property_id, active_property_name, unpaid_fees, properties_payload, updated_at
+       user_id, active_property_id, active_property_name, unpaid_fees, loan_balance, properties_payload, updated_at
      )
-     VALUES ($1, $2, $3, $4, $5::jsonb, CURRENT_TIMESTAMP)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, CURRENT_TIMESTAMP)
      ON CONFLICT (user_id) DO UPDATE SET
        active_property_id = EXCLUDED.active_property_id,
        active_property_name = EXCLUDED.active_property_name,
        unpaid_fees = EXCLUDED.unpaid_fees,
+       loan_balance = COALESCE(EXCLUDED.loan_balance, user_properties_state.loan_balance),
        properties_payload = EXCLUDED.properties_payload,
        updated_at = CURRENT_TIMESTAMP
      RETURNING *`,
@@ -116,6 +122,7 @@ async function upsertUserPropertiesState(userId, state) {
       state.active_property_id ? parseInt(state.active_property_id, 10) : null,
       state.active_property_name ? String(state.active_property_name) : null,
       parseFloat(state.unpaid_fees) || 0,
+      loanBalanceValue,
       JSON.stringify(state.properties_payload || [])
     ]
   );
@@ -139,6 +146,21 @@ async function getPropertyLogs(userId) {
   return res.rows;
 }
 
+async function getLoanLogs(userId) {
+  const res = await db.query(
+    `SELECT log_id, timestamp, log_code, category, title, data_payload
+     FROM archived_logs
+     WHERE user_id = $1
+       AND (
+         LOWER(category) = 'loan'
+         OR (LOWER(title) LIKE 'loan %' AND LOWER(title) NOT LIKE '%faction%')
+       )
+     ORDER BY timestamp DESC, log_code DESC, id DESC`,
+    [userId]
+  );
+  return res.rows;
+}
+
 module.exports = {
   ensurePropertyTables,
   getPropertyCatalogMap,
@@ -146,5 +168,6 @@ module.exports = {
   upsertPropertyCatalog,
   getUserPropertiesState,
   upsertUserPropertiesState,
-  getPropertyLogs
+  getPropertyLogs,
+  getLoanLogs
 };
